@@ -936,14 +936,9 @@ impl eframe::App for HelloBridgeApp {
                             .rounding(Rounding::same(10.0))
                             .min_size(Vec2::new(170.0, 36.0));
                             if ui.add(credui_btn).clicked() {
+                                let ps_inline = r#"Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class C{[StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]public struct I{public int s;public IntPtr h;public string m;public string c;public IntPtr b;}[DllImport("credui.dll",CharSet=CharSet.Unicode)]public static extern uint CredUIPromptForWindowsCredentials(ref I i,uint e,ref uint p,IntPtr ib,uint isz,out IntPtr ob,out uint osz,ref bool sv,uint f);[DllImport("ole32.dll")]public static extern void CoTaskMemFree(IntPtr p);public static void S(){var i=new I{s=Marshal.SizeOf(typeof(I)),c="HelloBridge",m="Select HelloBridge tile to test biometric unlock"};uint p=0,os=0;IntPtr ob;bool sv=false;CredUIPromptForWindowsCredentials(ref i,0,ref p,IntPtr.Zero,0,out ob,out os,ref sv,0);if(ob!=IntPtr.Zero)CoTaskMemFree(ob);}}';[C]::S()"#;
                                 let _ = std::process::Command::new("powershell.exe")
-                                    .args([
-                                        "-NoProfile",
-                                        "-ExecutionPolicy",
-                                        "Bypass",
-                                        "-File",
-                                        r"e:\Codex项目目录\Gemini项目\HelloBridge\scripts\test-credui.ps1",
-                                    ])
+                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_inline])
                                     .spawn();
                             }
                         });
