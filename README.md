@@ -53,12 +53,10 @@ flowchart LR
 - A **Windows account password** (required by Windows `LogonUI` / `Negotiate` interactive logon).
 
 ### Step 1: Install on Windows
-1. Download `HelloBridge-v0.1.0-windows-x64.zip` from [GitHub Releases](https://github.com/yytw21/HelloBridge/releases) and extract it.
-2. Open **PowerShell as Administrator** in the extracted folder and run:
-   ```powershell
-   .\scripts\install-service-and-cp.ps1
-   ```
-   This installs `HelloBridgeService` (auto-start at boot before login), registers `HelloBridgeCP.dll` alongside Windows' native Password/PIN providers, and configures firewall rules.
+1. Download **`HelloBridge-Setup-v0.1.0-x64.exe`** from [GitHub Releases](https://github.com/yytw21/HelloBridge/releases).
+2. Double-click the installer and follow the standard setup wizard (Next → Install).
+   - It automatically installs `HelloBridgeService` (auto-start at boot before login), registers `HelloBridgeCP.dll` alongside Windows' native Password/PIN providers, configures firewall rules, and creates a Desktop shortcut.
+   - *(Advanced / Portable)*: If you prefer manual installation, you can alternatively extract `HelloBridge-v0.1.0-windows-x64.zip` and run `.\scripts\install-service-and-cp.ps1` as Administrator.
 
 ### Step 2: Install on Android
 1. Download and install `HelloBridge-v0.1.0-android.apk` (`io.github.yytw21.hellobridge`) on your phone.
