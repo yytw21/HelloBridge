@@ -1,0 +1,228 @@
+use anyhow::{anyhow, Result};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc::UnboundedSender;
+use tracing::{info, warn};
+use windows::{
+    core::GUID,
+    Devices::Bluetooth::GenericAttributeProfile::{
+        GattCharacteristicProperties, GattLocalCharacteristic, GattLocalCharacteristicParameters,
+        GattProtectionLevel, GattReadRequestedEventArgs, GattServiceProvider,
+        GattServiceProviderAdvertisingParameters, GattWriteOption, GattWriteRequestedEventArgs,
+    },
+    Foundation::TypedEventHandler,
+    Storage::Streams::{DataReader, DataWriter},
+};
+
+/// 7e110b01-8890-4a1c-9c3a-000000000001
+const SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000001);
+/// 7e110b01-8890-4a1c-9c3a-000000000002 (Read: UnlockChallenge JSON)
+const CHALLENGE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000002);
+/// 7e110b01-8890-4a1c-9c3a-000000000003 (Write: UnlockResponse JSON + '\n')
+const RESPONSE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000003);
+
+pub struct BleGattUnlockServer {
+    provider: Option<GattServiceProvider>,
+    _challenge_char: Option<GattLocalCharacteristic>,
+    _response_char: Option<GattLocalCharacteristic>,
+    challenge_payload: Arc<Mutex<Vec<u8>>>,
+    rx_buf: Arc<Mutex<Vec<u8>>>,
+    response_tx: UnboundedSender<String>,
+    advertising: bool,
+}
+
+impl BleGattUnlockServer {
+    pub fn new(response_tx: UnboundedSender<String>) -> Self {
+        Self {
+            provider: None,
+            _challenge_char: None,
+            _response_char: None,
+            challenge_payload: Arc::new(Mutex::new(b"{}".to_vec())),
+            rx_buf: Arc::new(Mutex::new(Vec::new())),
+            response_tx,
+            advertising: false,
+        }
+    }
+
+    fn ensure_initialized(&mut self) -> Result<()> {
+        if self.provider.is_some() {
+            return Ok(());
+        }
+
+        let create_res = GattServiceProvider::CreateAsync(SERVICE_UUID)?.get()?;
+        let provider = create_res.ServiceProvider()?;
+        let service = provider.Service()?;
+
+        // 1. Challenge Read Characteristic
+        let ch_params = GattLocalCharacteristicParameters::new()?;
+        ch_params.SetCharacteristicProperties(GattCharacteristicProperties::Read)?;
+        ch_params.SetReadProtectionLevel(GattProtectionLevel::Plain)?;
+        let ch_res = service
+            .CreateCharacteristicAsync(CHALLENGE_CHAR_UUID, &ch_params)?
+            .get()?;
+        let challenge_char = ch_res.Characteristic()?;
+
+        let challenge_store = self.challenge_payload.clone();
+        challenge_char.ReadRequested(&TypedEventHandler::<
+            GattLocalCharacteristic,
+            GattReadRequestedEventArgs,
+        >::new(move |_sender, args| {
+            if let Some(args) = args {
+                let deferral = args.GetDeferral()?;
+                if let Ok(req) = args.GetRequestAsync()?.get() {
+                    let offset = req.Offset()? as usize;
+                    info!("BLE GATT ReadRequested (offset={offset})");
+                    let data = challenge_store
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let slice = if offset < data.len() {
+                        &data[offset..]
+                    } else {
+                        &[]
+                    };
+                    let writer = DataWriter::new()?;
+                    if !slice.is_empty() {
+                        writer.WriteBytes(slice)?;
+                    }
+                    let buf = writer.DetachBuffer()?;
+                    let _ = req.RespondWithValue(&buf);
+                }
+                let _ = deferral.Complete();
+            }
+            Ok(())
+        }))?;
+
+        // 2. Response Write Characteristic
+        let resp_params = GattLocalCharacteristicParameters::new()?;
+        resp_params.SetCharacteristicProperties(
+            GattCharacteristicProperties::Write
+                | GattCharacteristicProperties::WriteWithoutResponse,
+        )?;
+        resp_params.SetWriteProtectionLevel(GattProtectionLevel::Plain)?;
+        let resp_res = service
+            .CreateCharacteristicAsync(RESPONSE_CHAR_UUID, &resp_params)?
+            .get()?;
+        let response_char = resp_res.Characteristic()?;
+
+        let rx_buf = self.rx_buf.clone();
+        let tx = self.response_tx.clone();
+        response_char.WriteRequested(&TypedEventHandler::<
+            GattLocalCharacteristic,
+            GattWriteRequestedEventArgs,
+        >::new(move |_sender, args| {
+            if let Some(args) = args {
+                let deferral = args.GetDeferral()?;
+                if let Ok(req) = args.GetRequestAsync()?.get() {
+                    let val = req.Value()?;
+                    let len = val.Length()? as usize;
+                    info!("BLE GATT WriteRequested (len={len})");
+                    if len > 0 {
+                        let reader = DataReader::FromBuffer(&val)?;
+                        let mut chunk = vec![0u8; len];
+                        reader.ReadBytes(&mut chunk)?;
+                        if let Ok(mut buf) = rx_buf.lock() {
+                            buf.extend_from_slice(&chunk);
+                            if buf.len() > 16384 {
+                                buf.clear();
+                            }
+                            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                                if let Ok(line) = String::from_utf8(line_bytes) {
+                                    let trimmed = line.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        let _ = tx.send(trimmed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if req.Option()? == GattWriteOption::WriteWithResponse {
+                        let _ = req.Respond();
+                    }
+                }
+                let _ = deferral.Complete();
+            }
+            Ok(())
+        }))?;
+
+        self.provider = Some(provider);
+        self._challenge_char = Some(challenge_char);
+        self._response_char = Some(response_char);
+        info!("Windows BLE GATT Unlock Server initialized");
+        Ok(())
+    }
+
+    pub fn start_challenge(&mut self, challenge_json: Vec<u8>) -> Result<()> {
+        if let Err(e) = self.ensure_initialized() {
+            warn!("BLE GATT Server init failed (LAN fallback still active): {e:?}");
+            return Err(e);
+        }
+        if let Ok(mut guard) = self.challenge_payload.lock() {
+            *guard = challenge_json;
+        }
+        if let Ok(mut buf) = self.rx_buf.lock() {
+            buf.clear();
+        }
+
+        let Some(provider) = &self.provider else {
+            return Err(anyhow!("GATT provider missing"));
+        };
+
+        if !self.advertising {
+            let adv_params = GattServiceProviderAdvertisingParameters::new()?;
+            adv_params.SetIsConnectable(true)?;
+            adv_params.SetIsDiscoverable(true)?;
+            provider.StartAdvertisingWithParameters(&adv_params)?;
+            self.advertising = true;
+            info!("BLE GATT Unlock Server advertising started (connectable + discoverable)");
+        }
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if let Ok(mut guard) = self.challenge_payload.lock() {
+            *guard = b"{}".to_vec();
+        }
+        if let Ok(mut buf) = self.rx_buf.lock() {
+            buf.clear();
+        }
+        if self.advertising {
+            if let Some(provider) = &self.provider {
+                if let Err(e) = provider.StopAdvertising() {
+                    warn!("BLE GATT stop advertising error: {e:?}");
+                } else {
+                    info!("BLE GATT Unlock Server advertising stopped");
+                }
+            }
+            self.advertising = false;
+        }
+    }
+}
+
+impl Drop for BleGattUnlockServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Devices::Bluetooth::BluetoothAdapter;
+
+    #[test]
+    fn probe_ble_gatt_server() {
+        let adapter = BluetoothAdapter::GetDefaultAsync().unwrap().get().unwrap();
+        println!(
+            "Adapter: LE={} Peripheral={} Central={}",
+            adapter.IsLowEnergySupported().unwrap_or(false),
+            adapter.IsPeripheralRoleSupported().unwrap_or(false),
+            adapter.IsCentralRoleSupported().unwrap_or(false),
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut srv = BleGattUnlockServer::new(tx);
+        let res = srv.start_challenge(b"{\"test\":true}".to_vec());
+        println!("start_challenge result: {:?}", res);
+        srv.stop();
+    }
+}

@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# MSVC / Native C++
+/native/HelloBridgeCP/out/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# Android / Gradle
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.iml
+.idea/
+
+# Release staging
+/dist/
+*.zip
+*.apk
+*.exe
+*.dll
