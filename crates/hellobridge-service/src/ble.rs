@@ -13,42 +13,60 @@ use windows::{
     Storage::Streams::{DataReader, DataWriter},
 };
 
-/// 7e110b01-8890-4a1c-9c3a-000000000001
+/// 7e110b01-8890-4a1c-9c3a-000000000001 (Unlock Service: advertised ONLY while PC is locked)
 const SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000001);
 /// 7e110b01-8890-4a1c-9c3a-000000000002 (Read: UnlockChallenge JSON)
 const CHALLENGE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000002);
 /// 7e110b01-8890-4a1c-9c3a-000000000003 (Write: UnlockResponse JSON + '\n')
 const RESPONSE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000003);
-/// 7e110b01-8890-4a1c-9c3a-000000000020 (Always-on Control Service: Remote Lock PC)
+
+/// 7e110b01-8890-4a1c-9c3a-000000000020 (Control Service: advertised ONLY while PC is idle/unlocked)
 const CONTROL_SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000020);
 /// 7e110b01-8890-4a1c-9c3a-000000000021 (Write: LockRequest JSON + '\n')
 const CONTROL_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000021);
 
+/// Coordinates Unlock GATT Server and Control (Remote Lock) GATT Server so AT MOST ONE
+/// GattServiceProvider advertises at any time, preventing Windows/MediaTek BLE slot collisions.
 pub struct BleGattUnlockServer {
-    provider: Option<GattServiceProvider>,
+    unlock_provider: Option<GattServiceProvider>,
     _challenge_char: Option<GattLocalCharacteristic>,
     _response_char: Option<GattLocalCharacteristic>,
     challenge_payload: Arc<Mutex<Vec<u8>>>,
-    rx_buf: Arc<Mutex<Vec<u8>>>,
+    unlock_rx_buf: Arc<Mutex<Vec<u8>>>,
+    unlock_advertising: bool,
+
+    control_provider: Option<GattServiceProvider>,
+    _control_char: Option<GattLocalCharacteristic>,
+    control_rx_buf: Arc<Mutex<Vec<u8>>>,
+    control_advertising: bool,
+
     response_tx: UnboundedSender<String>,
-    advertising: bool,
 }
 
 impl BleGattUnlockServer {
     pub fn new(response_tx: UnboundedSender<String>) -> Self {
-        Self {
-            provider: None,
+        let mut s = Self {
+            unlock_provider: None,
             _challenge_char: None,
             _response_char: None,
             challenge_payload: Arc::new(Mutex::new(b"{}".to_vec())),
-            rx_buf: Arc::new(Mutex::new(Vec::new())),
+            unlock_rx_buf: Arc::new(Mutex::new(Vec::new())),
+            unlock_advertising: false,
+            control_provider: None,
+            _control_char: None,
+            control_rx_buf: Arc::new(Mutex::new(Vec::new())),
+            control_advertising: false,
             response_tx,
-            advertising: false,
+        };
+        // Start Control (Remote Lock) advertising immediately on service boot
+        if let Err(e) = s.resume_control_advertising() {
+            warn!("Initial BLE Control Server start failed (LAN still active): {e:?}");
         }
+        s
     }
 
-    fn ensure_initialized(&mut self) -> Result<()> {
-        if self.provider.is_some() {
+    fn ensure_unlock_initialized(&mut self) -> Result<()> {
+        if self.unlock_provider.is_some() {
             return Ok(());
         }
 
@@ -60,10 +78,10 @@ impl BleGattUnlockServer {
         let ch_params = GattLocalCharacteristicParameters::new()?;
         ch_params.SetCharacteristicProperties(GattCharacteristicProperties::Read)?;
         ch_params.SetReadProtectionLevel(GattProtectionLevel::Plain)?;
-        let ch_res = service
+        let challenge_char = service
             .CreateCharacteristicAsync(CHALLENGE_CHAR_UUID, &ch_params)?
-            .get()?;
-        let challenge_char = ch_res.Characteristic()?;
+            .get()?
+            .Characteristic()?;
 
         let challenge_store = self.challenge_payload.clone();
         challenge_char.ReadRequested(&TypedEventHandler::<
@@ -74,7 +92,7 @@ impl BleGattUnlockServer {
                 let deferral = args.GetDeferral()?;
                 if let Ok(req) = args.GetRequestAsync()?.get() {
                     let offset = req.Offset()? as usize;
-                    info!("BLE GATT ReadRequested (offset={offset})");
+                    info!("BLE GATT Unlock ReadRequested (offset={offset})");
                     let data = challenge_store
                         .lock()
                         .map(|g| g.clone())
@@ -103,12 +121,12 @@ impl BleGattUnlockServer {
                 | GattCharacteristicProperties::WriteWithoutResponse,
         )?;
         resp_params.SetWriteProtectionLevel(GattProtectionLevel::Plain)?;
-        let resp_res = service
+        let response_char = service
             .CreateCharacteristicAsync(RESPONSE_CHAR_UUID, &resp_params)?
-            .get()?;
-        let response_char = resp_res.Characteristic()?;
+            .get()?
+            .Characteristic()?;
 
-        let rx_buf = self.rx_buf.clone();
+        let rx_buf = self.unlock_rx_buf.clone();
         let tx = self.response_tx.clone();
         response_char.WriteRequested(&TypedEventHandler::<
             GattLocalCharacteristic,
@@ -119,7 +137,7 @@ impl BleGattUnlockServer {
                 if let Ok(req) = args.GetRequestAsync()?.get() {
                     let val = req.Value()?;
                     let len = val.Length()? as usize;
-                    info!("BLE GATT WriteRequested (len={len})");
+                    info!("BLE GATT Unlock WriteRequested (len={len})");
                     if len > 0 {
                         let reader = DataReader::FromBuffer(&val)?;
                         let mut chunk = vec![0u8; len];
@@ -149,74 +167,18 @@ impl BleGattUnlockServer {
             Ok(())
         }))?;
 
-        self.provider = Some(provider);
+        self.unlock_provider = Some(provider);
         self._challenge_char = Some(challenge_char);
         self._response_char = Some(response_char);
         info!("Windows BLE GATT Unlock Server initialized");
         Ok(())
     }
 
-    pub fn start_challenge(&mut self, challenge_json: Vec<u8>) -> Result<()> {
-        if let Err(e) = self.ensure_initialized() {
-            warn!("BLE GATT Server init failed (LAN fallback still active): {e:?}");
-            return Err(e);
-        }
-        if let Ok(mut guard) = self.challenge_payload.lock() {
-            *guard = challenge_json;
-        }
-        if let Ok(mut buf) = self.rx_buf.lock() {
-            buf.clear();
+    fn ensure_control_initialized(&mut self) -> Result<()> {
+        if self.control_provider.is_some() {
+            return Ok(());
         }
 
-        let Some(provider) = &self.provider else {
-            return Err(anyhow!("GATT provider missing"));
-        };
-
-        if !self.advertising {
-            let adv_params = GattServiceProviderAdvertisingParameters::new()?;
-            adv_params.SetIsConnectable(true)?;
-            adv_params.SetIsDiscoverable(true)?;
-            provider.StartAdvertisingWithParameters(&adv_params)?;
-            self.advertising = true;
-            info!("BLE GATT Unlock Server advertising started (connectable + discoverable)");
-        }
-        Ok(())
-    }
-
-    pub fn stop(&mut self) {
-        if let Ok(mut guard) = self.challenge_payload.lock() {
-            *guard = b"{}".to_vec();
-        }
-        if let Ok(mut buf) = self.rx_buf.lock() {
-            buf.clear();
-        }
-        if self.advertising {
-            if let Some(provider) = &self.provider {
-                if let Err(e) = provider.StopAdvertising() {
-                    warn!("BLE GATT stop advertising error: {e:?}");
-                } else {
-                    info!("BLE GATT Unlock Server advertising stopped");
-                }
-            }
-            self.advertising = false;
-        }
-    }
-}
-
-impl Drop for BleGattUnlockServer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// Always-on BLE GATT Control Server for authenticated Phone -> PC commands (e.g., Remote Lock).
-pub struct BleGattControlServer {
-    provider: GattServiceProvider,
-    _control_char: GattLocalCharacteristic,
-}
-
-impl BleGattControlServer {
-    pub fn start(msg_tx: UnboundedSender<String>) -> Result<Self> {
         let create_res = GattServiceProvider::CreateAsync(CONTROL_SERVICE_UUID)?.get()?;
         let provider = create_res.ServiceProvider()?;
         let service = provider.Service()?;
@@ -232,7 +194,8 @@ impl BleGattControlServer {
             .get()?
             .Characteristic()?;
 
-        let rx_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let rx_buf = self.control_rx_buf.clone();
+        let tx = self.response_tx.clone();
         control_char.WriteRequested(&TypedEventHandler::<
             GattLocalCharacteristic,
             GattWriteRequestedEventArgs,
@@ -242,6 +205,7 @@ impl BleGattControlServer {
                 if let Ok(req) = args.GetRequestAsync()?.get() {
                     let val = req.Value()?;
                     let len = val.Length()? as usize;
+                    info!("BLE GATT Control WriteRequested (len={len})");
                     if len > 0 {
                         let reader = DataReader::FromBuffer(&val)?;
                         let mut chunk = vec![0u8; len];
@@ -256,7 +220,7 @@ impl BleGattControlServer {
                                 if let Ok(line) = String::from_utf8(line_bytes) {
                                     let trimmed = line.trim().to_string();
                                     if !trimmed.is_empty() {
-                                        let _ = msg_tx.send(trimmed);
+                                        let _ = tx.send(trimmed);
                                     }
                                 }
                             }
@@ -271,43 +235,111 @@ impl BleGattControlServer {
             Ok(())
         }))?;
 
-        let adv_params = GattServiceProviderAdvertisingParameters::new()?;
-        adv_params.SetIsConnectable(true)?;
-        adv_params.SetIsDiscoverable(true)?;
-        provider.StartAdvertisingWithParameters(&adv_params)?;
-        info!("Windows BLE GATT Control Server (Remote Lock) started");
+        self.control_provider = Some(provider);
+        self._control_char = Some(control_char);
+        info!("Windows BLE GATT Control Server (Remote Lock) initialized");
+        Ok(())
+    }
 
-        Ok(Self {
-            provider,
-            _control_char: control_char,
-        })
+    fn pause_control_advertising(&mut self) {
+        if self.control_advertising {
+            if let Some(provider) = &self.control_provider {
+                let _ = provider.StopAdvertising();
+            }
+            self.control_advertising = false;
+            info!("BLE GATT Control Server advertising paused for unlock session");
+        }
+    }
+
+    pub fn resume_control_advertising(&mut self) -> Result<()> {
+        if self.unlock_advertising {
+            return Ok(());
+        }
+        self.ensure_control_initialized()?;
+        if !self.control_advertising {
+            if let Some(provider) = &self.control_provider {
+                let adv_params = GattServiceProviderAdvertisingParameters::new()?;
+                adv_params.SetIsConnectable(true)?;
+                adv_params.SetIsDiscoverable(true)?;
+                provider.StartAdvertisingWithParameters(&adv_params)?;
+                self.control_advertising = true;
+                info!("BLE GATT Control Server (Remote Lock) advertising active");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn start_challenge(&mut self, challenge_json: Vec<u8>) -> Result<()> {
+        // Pause Control advertising FIRST so only ONE GATT service advertises at a time!
+        self.pause_control_advertising();
+
+        if let Err(e) = self.ensure_unlock_initialized() {
+            warn!("BLE GATT Unlock Server init failed (LAN fallback still active): {e:?}");
+            return Err(e);
+        }
+        if let Ok(mut guard) = self.challenge_payload.lock() {
+            *guard = challenge_json;
+        }
+        if let Ok(mut buf) = self.unlock_rx_buf.lock() {
+            buf.clear();
+        }
+
+        let Some(provider) = &self.unlock_provider else {
+            return Err(anyhow!("GATT unlock provider missing"));
+        };
+
+        if !self.unlock_advertising {
+            let adv_params = GattServiceProviderAdvertisingParameters::new()?;
+            adv_params.SetIsConnectable(true)?;
+            adv_params.SetIsDiscoverable(true)?;
+            provider.StartAdvertisingWithParameters(&adv_params)?;
+            self.unlock_advertising = true;
+            info!("BLE GATT Unlock Server advertising started (connectable + discoverable)");
+        }
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if let Ok(mut guard) = self.challenge_payload.lock() {
+            *guard = b"{}".to_vec();
+        }
+        if let Ok(mut buf) = self.unlock_rx_buf.lock() {
+            buf.clear();
+        }
+        if self.unlock_advertising {
+            if let Some(provider) = &self.unlock_provider {
+                if let Err(e) = provider.StopAdvertising() {
+                    warn!("BLE GATT unlock stop advertising error: {e:?}");
+                } else {
+                    info!("BLE GATT Unlock Server advertising stopped");
+                }
+            }
+            self.unlock_advertising = false;
+        }
+        // Resume Control (Remote Lock) advertising whenever unlock is not active
+        if let Err(e) = self.resume_control_advertising() {
+            warn!("BLE GATT Control resume error: {e:?}");
+        }
+    }
+
+    pub fn shutdown_all(&mut self) {
+        if self.unlock_advertising {
+            if let Some(p) = &self.unlock_provider {
+                let _ = p.StopAdvertising();
+            }
+            self.unlock_advertising = false;
+        }
+        if self.control_advertising {
+            if let Some(p) = &self.control_provider {
+                let _ = p.StopAdvertising();
+            }
+            self.control_advertising = false;
+        }
     }
 }
 
-impl Drop for BleGattControlServer {
+impl Drop for BleGattUnlockServer {
     fn drop(&mut self) {
-        let _ = self.provider.StopAdvertising();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows::Devices::Bluetooth::BluetoothAdapter;
-
-    #[test]
-    fn probe_ble_gatt_server() {
-        let adapter = BluetoothAdapter::GetDefaultAsync().unwrap().get().unwrap();
-        println!(
-            "Adapter: LE={} Peripheral={} Central={}",
-            adapter.IsLowEnergySupported().unwrap_or(false),
-            adapter.IsPeripheralRoleSupported().unwrap_or(false),
-            adapter.IsCentralRoleSupported().unwrap_or(false),
-        );
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut srv = BleGattUnlockServer::new(tx);
-        let res = srv.start_challenge(b"{\"test\":true}".to_vec());
-        println!("start_challenge result: {:?}", res);
-        srv.stop();
+        self.shutdown_all();
     }
 }

@@ -1,4 +1,4 @@
-use crate::ble::{BleGattControlServer, BleGattUnlockServer};
+use crate::ble::BleGattUnlockServer;
 use crate::config::{load_config, save_config, ServiceConfig};
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -46,13 +46,6 @@ pub async fn run_service_loop(
     let config = load_config(&config_path)?;
     let port = config.port;
     let (ble_rx_tx, mut ble_rx_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let _ble_control = match BleGattControlServer::start(ble_rx_tx.clone()) {
-        Ok(srv) => Some(srv),
-        Err(e) => {
-            warn!("BLE GATT Control Server failed to start (LAN lock still active): {e:?}");
-            None
-        }
-    };
     let state = Arc::new(Mutex::new(AppState {
         config_path,
         config,
@@ -133,7 +126,7 @@ pub async fn run_service_loop(
     info!("Shutdown signal received, stopping HelloBridge service");
     {
         let mut guard = state.lock().await;
-        guard.ble.stop();
+        guard.ble.shutdown_all();
         guard.sessions.clear();
     }
     ble_task.abort();
@@ -531,6 +524,23 @@ async fn handle_pipe_request(
                         status: SessionStatus::Waiting,
                     },
                 );
+
+                // Auto-expire session after 35s so BLE Unlock advertising never gets stuck
+                // and Control (Remote Lock) advertising always resumes cleanly.
+                {
+                    let st_timeout = state.clone();
+                    let sid_timeout = session_id.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+                        let mut g = st_timeout.lock().await;
+                        if g.sessions.remove(&sid_timeout).is_some() {
+                            info!("Unlock session {sid_timeout} timed out (35s); resuming BLE Control");
+                            if g.sessions.is_empty() {
+                                g.ble.stop();
+                            }
+                        }
+                    });
+                }
 
                 if let Some(retry_bytes) = ble_retry_bytes {
                     let st_retry = state.clone();

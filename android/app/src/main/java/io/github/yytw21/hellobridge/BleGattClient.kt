@@ -107,11 +107,29 @@ object BleGattClient {
         }
     }
 
-    suspend fun sendControlOverBle(ctx: Context, jsonLine: String) {
+    suspend fun sendControlOverBle(ctx: Context, jsonLine: String, knownBleMac: String? = null) {
+        val bm = ctx.getSystemService(BluetoothManager::class.java)
+        val adapter = bm?.adapter
+        val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
+
+        if (!knownBleMac.isNullOrBlank() && adapter != null) {
+            try {
+                val dev = adapter.getRemoteDevice(knownBleMac)
+                val session = connectAndDiscover(ctx, dev)
+                try {
+                    session.writeChunked(CONTROL_SERVICE_UUID, CONTROL_CHAR_UUID, data)
+                    return
+                } finally {
+                    session.close()
+                }
+            } catch (_: Exception) {
+                // Fall back to scanning CONTROL_SERVICE_UUID
+            }
+        }
+
         val dev = scanForServiceDevice(ctx, CONTROL_SERVICE_UUID, timeoutMs = 8000)
         val session = connectAndDiscover(ctx, dev)
         try {
-            val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
             session.writeChunked(CONTROL_SERVICE_UUID, CONTROL_CHAR_UUID, data)
         } finally {
             session.close()
