@@ -208,10 +208,14 @@
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnStartService"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
                     android:layout_marginTop="10dp"
                     android:text="启动后台唤醒监听服务"
                     android:textColor="#FFFFFF"
+                    android:textSize="14sp"
                     app:backgroundTint="#059669"
                     app:cornerRadius="12dp" />
 
@@ -219,10 +223,14 @@
                     android:id="@+id/btnTestBiometric"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
                     android:layout_marginTop="8dp"
                     android:text="测试生物识别与 TEE 密钥解封"
                     android:textColor="#1E293B"
+                    android:textSize="14sp"
                     app:backgroundTint="#F1F5F9"
                     app:cornerRadius="12dp" />
 
@@ -230,10 +238,14 @@
                     android:id="@+id/btnCompanionBind"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
                     android:layout_marginTop="8dp"
-                    android:text="绑定为系统蓝牙伴侣设备（双重保活）"
+                    android:text="绑定系统蓝牙伴侣（双重保活）"
                     android:textColor="#0284C7"
+                    android:textSize="13.5sp"
                     app:cornerRadius="12dp"
                     app:strokeColor="#7DD3FC" />
             </LinearLayout>
