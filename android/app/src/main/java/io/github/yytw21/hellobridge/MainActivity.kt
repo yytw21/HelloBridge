@@ -161,19 +161,27 @@ class MainActivity : AppCompatActivity() {
             return
         }
         try {
-            val bleFilter = BluetoothLeDeviceFilter.Builder()
+            val unlockBleFilter = BluetoothLeDeviceFilter.Builder()
                 .setScanFilter(
                     ScanFilter.Builder()
                         .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
                         .build()
                 )
                 .build()
+            val controlBleFilter = BluetoothLeDeviceFilter.Builder()
+                .setScanFilter(
+                    ScanFilter.Builder()
+                        .setServiceUuid(ParcelUuid(BleGattClient.CONTROL_SERVICE_UUID))
+                        .build()
+                )
+                .build()
             val req = AssociationRequest.Builder()
-                .addDeviceFilter(bleFilter)
+                .addDeviceFilter(controlBleFilter)
+                .addDeviceFilter(unlockBleFilter)
                 .setSingleDevice(false)
                 .build()
 
-            log("正在搜索附近的电脑蓝牙伴侣设备（请先在电脑端点击一次测试解锁以开启蓝牙广播）...")
+            log("正在搜索附近的电脑蓝牙伴侣设备...")
             cdm.associate(
                 req,
                 ContextCompat.getMainExecutor(this),
