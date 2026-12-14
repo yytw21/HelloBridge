@@ -119,6 +119,12 @@ class MainActivity : AppCompatActivity() {
             promptPcPasswordAndPair(raw)
         }
 
+        findViewById<Button>(R.id.btnLockPc).setOnClickListener {
+            CoroutineScope(Dispatchers.Main).launch {
+                lockPcRemotely()
+            }
+        }
+
         findViewById<Button>(R.id.btnStartService).setOnClickListener {
             ensureWakeListenersRunning()
         }
@@ -389,6 +395,49 @@ class MainActivity : AppCompatActivity() {
                 )
                 .build()
             prompt.authenticate(pi)
+        }
+    }
+
+    private suspend fun lockPcRemotely() {
+        val info = CryptoManager.loadPairedPc(this)
+        if (info == null) {
+            log("尚未配对电脑，请先扫码配对后再使用远程锁屏。")
+            return
+        }
+        log("正在发送加密锁屏指令到 ${info.pcName} ...")
+        val reqJson = CryptoManager.buildLockRequestJson(info)
+        try {
+            val via = withContext(Dispatchers.IO) {
+                // 1. Try LAN TCP first (instant)
+                for (ip in info.pcIps) {
+                    try {
+                        Socket().use { sock ->
+                            sock.connect(InetSocketAddress(ip, info.pcPort), 1200)
+                            val w = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
+                            w.write(reqJson)
+                            w.write("\n")
+                            w.flush()
+                            val r = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                            val respLine = r.readLine()
+                            if (respLine != null) {
+                                val resp = JSONObject(respLine)
+                                if (resp.optBoolean("ok", false)) {
+                                    return@withContext "局域网 ($ip)"
+                                } else {
+                                    throw RuntimeException(resp.optString("message", "PC 拒绝锁屏"))
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                // 2. Fallback to Pure BLE GATT Control Channel (offline, zero Wi-Fi)
+                BleGattClient.sendControlOverBle(this@MainActivity, reqJson)
+                "纯蓝牙 BLE GATT"
+            }
+            log("已通过 $via 成功锁定电脑 ${info.pcName}！")
+        } catch (e: Exception) {
+            log("远程锁屏失败：${e.message}")
         }
     }
 }

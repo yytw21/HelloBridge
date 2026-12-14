@@ -256,4 +256,22 @@ object CryptoManager {
             put("error", JSONObject.NULL)
         }.toString()
     }
+
+    fun buildLockRequestJson(info: PairedPcInfo): String {
+        val ts = System.currentTimeMillis()
+        val nonce = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val nonceB64 = Base64.encodeToString(nonce, Base64.NO_WRAP)
+        val msg = "HelloBridge-Lock-v1|${info.deviceId}|$ts|$nonceB64"
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(info.pairKey, "HmacSHA256"))
+        val macB64 = Base64.encodeToString(mac.doFinal(msg.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+
+        return JSONObject().apply {
+            put("type", "lock_request")
+            put("device_id", info.deviceId)
+            put("timestamp_ms", ts)
+            put("nonce_b64", nonceB64)
+            put("mac_b64", macB64)
+        }.toString()
+    }
 }

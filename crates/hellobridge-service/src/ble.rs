@@ -19,6 +19,10 @@ const SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_00000000000
 const CHALLENGE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000002);
 /// 7e110b01-8890-4a1c-9c3a-000000000003 (Write: UnlockResponse JSON + '\n')
 const RESPONSE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000003);
+/// 7e110b01-8890-4a1c-9c3a-000000000020 (Always-on Control Service: Remote Lock PC)
+const CONTROL_SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000020);
+/// 7e110b01-8890-4a1c-9c3a-000000000021 (Write: LockRequest JSON + '\n')
+const CONTROL_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000021);
 
 pub struct BleGattUnlockServer {
     provider: Option<GattServiceProvider>,
@@ -202,6 +206,87 @@ impl BleGattUnlockServer {
 impl Drop for BleGattUnlockServer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Always-on BLE GATT Control Server for authenticated Phone -> PC commands (e.g., Remote Lock).
+pub struct BleGattControlServer {
+    provider: GattServiceProvider,
+    _control_char: GattLocalCharacteristic,
+}
+
+impl BleGattControlServer {
+    pub fn start(msg_tx: UnboundedSender<String>) -> Result<Self> {
+        let create_res = GattServiceProvider::CreateAsync(CONTROL_SERVICE_UUID)?.get()?;
+        let provider = create_res.ServiceProvider()?;
+        let service = provider.Service()?;
+
+        let params = GattLocalCharacteristicParameters::new()?;
+        params.SetCharacteristicProperties(
+            GattCharacteristicProperties::Write
+                | GattCharacteristicProperties::WriteWithoutResponse,
+        )?;
+        params.SetWriteProtectionLevel(GattProtectionLevel::Plain)?;
+        let control_char = service
+            .CreateCharacteristicAsync(CONTROL_CHAR_UUID, &params)?
+            .get()?
+            .Characteristic()?;
+
+        let rx_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        control_char.WriteRequested(&TypedEventHandler::<
+            GattLocalCharacteristic,
+            GattWriteRequestedEventArgs,
+        >::new(move |_sender, args| {
+            if let Some(args) = args {
+                let deferral = args.GetDeferral()?;
+                if let Ok(req) = args.GetRequestAsync()?.get() {
+                    let val = req.Value()?;
+                    let len = val.Length()? as usize;
+                    if len > 0 {
+                        let reader = DataReader::FromBuffer(&val)?;
+                        let mut chunk = vec![0u8; len];
+                        reader.ReadBytes(&mut chunk)?;
+                        if let Ok(mut buf) = rx_buf.lock() {
+                            buf.extend_from_slice(&chunk);
+                            if buf.len() > 8192 {
+                                buf.clear();
+                            }
+                            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                                if let Ok(line) = String::from_utf8(line_bytes) {
+                                    let trimmed = line.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        let _ = msg_tx.send(trimmed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if req.Option()? == GattWriteOption::WriteWithResponse {
+                        let _ = req.Respond();
+                    }
+                }
+                let _ = deferral.Complete();
+            }
+            Ok(())
+        }))?;
+
+        let adv_params = GattServiceProviderAdvertisingParameters::new()?;
+        adv_params.SetIsConnectable(true)?;
+        adv_params.SetIsDiscoverable(true)?;
+        provider.StartAdvertisingWithParameters(&adv_params)?;
+        info!("Windows BLE GATT Control Server (Remote Lock) started");
+
+        Ok(Self {
+            provider,
+            _control_char: control_char,
+        })
+    }
+}
+
+impl Drop for BleGattControlServer {
+    fn drop(&mut self) {
+        let _ = self.provider.StopAdvertising();
     }
 }
 

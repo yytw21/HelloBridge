@@ -31,6 +31,9 @@ object BleGattClient {
     val PAIR_REQ_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000011")
     val PAIR_RESP_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000012")
 
+    val CONTROL_SERVICE_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000020")
+    val CONTROL_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000021")
+
     suspend fun scanForServiceDevice(
         ctx: Context,
         serviceUuid: UUID,
@@ -99,6 +102,17 @@ object BleGattClient {
         try {
             val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
             session.writeChunked(UNLOCK_SERVICE_UUID, RESPONSE_CHAR_UUID, data)
+        } finally {
+            session.close()
+        }
+    }
+
+    suspend fun sendControlOverBle(ctx: Context, jsonLine: String) {
+        val dev = scanForServiceDevice(ctx, CONTROL_SERVICE_UUID, timeoutMs = 8000)
+        val session = connectAndDiscover(ctx, dev)
+        try {
+            val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
+            session.writeChunked(CONTROL_SERVICE_UUID, CONTROL_CHAR_UUID, data)
         } finally {
             session.close()
         }

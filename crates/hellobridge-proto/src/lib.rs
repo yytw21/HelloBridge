@@ -21,6 +21,9 @@ pub const BLE_RESPONSE_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000003";
 pub const BLE_PAIR_SERVICE_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000010";
 pub const BLE_PAIR_REQ_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000011";
 pub const BLE_PAIR_RESP_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000012";
+/// Custom BLE Service UUID always available for authenticated Phone -> PC control (e.g. Remote Lock).
+pub const BLE_CONTROL_SERVICE_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000020";
+pub const BLE_CONTROL_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000021";
 /// Default LAN UDP/TCP port for HelloBridge wake & unlock protocol.
 pub const DEFAULT_NET_PORT: u16 = 47832;
 /// Named pipe connecting Credential Provider DLL (LogonUI) to HelloBridgeService.
@@ -110,6 +113,16 @@ pub enum WireMessage {
     },
     Pong {
         pc_name: String,
+    },
+    LockRequest {
+        device_id: String,
+        timestamp_ms: u64,
+        nonce_b64: String,
+        mac_b64: String,
+    },
+    LockResponse {
+        ok: bool,
+        message: String,
     },
 }
 
@@ -293,6 +306,38 @@ fn build_unlock_aad(session_id: &str, challenge_nonce: &[u8; 32]) -> Vec<u8> {
     h.update(session_id.as_bytes());
     h.update(challenge_nonce);
     h.finalize().to_vec()
+}
+
+pub fn compute_lock_mac(
+    pair_key: &[u8; 32],
+    device_id: &str,
+    timestamp_ms: u64,
+    nonce_b64: &str,
+) -> String {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(pair_key).expect("HMAC key");
+    let msg = format!("HelloBridge-Lock-v1|{device_id}|{timestamp_ms}|{nonce_b64}");
+    mac.update(msg.as_bytes());
+    B64.encode(mac.finalize().into_bytes())
+}
+
+pub fn verify_lock_mac(
+    pair_key: &[u8; 32],
+    device_id: &str,
+    timestamp_ms: u64,
+    nonce_b64: &str,
+    mac_b64: &str,
+) -> bool {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<Sha256>;
+    let Ok(expected) = B64.decode(mac_b64) else {
+        return false;
+    };
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(pair_key).expect("HMAC key");
+    let msg = format!("HelloBridge-Lock-v1|{device_id}|{timestamp_ms}|{nonce_b64}");
+    mac.update(msg.as_bytes());
+    mac.verify_slice(&expected).is_ok()
 }
 
 /// Helper for X25519 keypair generation with StaticSecret so async/await can hold it across steps if needed.

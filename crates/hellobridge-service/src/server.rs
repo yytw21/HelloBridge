@@ -1,10 +1,11 @@
-use crate::ble::BleGattUnlockServer;
+use crate::ble::{BleGattControlServer, BleGattUnlockServer};
 use crate::config::{load_config, save_config, ServiceConfig};
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hellobridge_proto::{
     decrypt_credential, derive_unlock_session_key, generate_static_keypair, open_unlock_response,
-    random_bytes_32, CredentialPayload, PipeRequest, PipeResponse, WireMessage, PIPE_NAME,
+    random_bytes_32, verify_lock_mac, CredentialPayload, PipeRequest, PipeResponse, WireMessage,
+    PIPE_NAME,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -45,6 +46,13 @@ pub async fn run_service_loop(
     let config = load_config(&config_path)?;
     let port = config.port;
     let (ble_rx_tx, mut ble_rx_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let _ble_control = match BleGattControlServer::start(ble_rx_tx.clone()) {
+        Ok(srv) => Some(srv),
+        Err(e) => {
+            warn!("BLE GATT Control Server failed to start (LAN lock still active): {e:?}");
+            None
+        }
+    };
     let state = Arc::new(Mutex::new(AppState {
         config_path,
         config,
@@ -183,6 +191,81 @@ async fn handle_wire_message(
             Ok(Some(WireMessage::Pong {
                 pc_name: guard.config.pc_name.clone(),
             }))
+        }
+        WireMessage::LockRequest {
+            device_id,
+            timestamp_ms,
+            nonce_b64,
+            mac_b64,
+        } => {
+            let mut guard = state.lock().await;
+            if let Ok(fresh) = load_config(&guard.config_path) {
+                guard.config = fresh;
+            }
+            let Some(device) = guard
+                .config
+                .paired_devices
+                .iter()
+                .find(|d| d.device_id == device_id)
+                .cloned()
+            else {
+                return Ok(Some(WireMessage::LockResponse {
+                    ok: false,
+                    message: "Unknown device".into(),
+                }));
+            };
+
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            if now_ms.abs_diff(timestamp_ms) > 120_000 {
+                return Ok(Some(WireMessage::LockResponse {
+                    ok: false,
+                    message: "Lock request timestamp expired".into(),
+                }));
+            }
+
+            let mut pk_vec = B64.decode(&device.pair_key_b64)?;
+            if pk_vec.len() != 32 {
+                pk_vec.zeroize();
+                return Ok(Some(WireMessage::LockResponse {
+                    ok: false,
+                    message: "Invalid stored pair key".into(),
+                }));
+            }
+            let mut pair_key = [0u8; 32];
+            pair_key.copy_from_slice(&pk_vec);
+            pk_vec.zeroize();
+
+            let valid = verify_lock_mac(&pair_key, &device_id, timestamp_ms, &nonce_b64, &mac_b64);
+            pair_key.zeroize();
+            if !valid {
+                return Ok(Some(WireMessage::LockResponse {
+                    ok: false,
+                    message: "Invalid HMAC signature".into(),
+                }));
+            }
+
+            info!(
+                "Verified remote lock request from {} ({})",
+                device.device_name, device.device_id
+            );
+            drop(guard);
+
+            match lock_windows_workstation() {
+                Ok(()) => Ok(Some(WireMessage::LockResponse {
+                    ok: true,
+                    message: "PC locked".into(),
+                })),
+                Err(e) => {
+                    warn!("Remote lock failed: {e}");
+                    Ok(Some(WireMessage::LockResponse {
+                        ok: false,
+                        message: format!("Lock failed: {e}"),
+                    }))
+                }
+            }
         }
         WireMessage::UnlockResponse {
             session_id,
@@ -556,4 +639,72 @@ async fn handle_pipe_request(
             }
         }
     }
+}
+
+/// Locks the active interactive Windows desktop, safely supporting both Session 0 LocalSystem
+/// service context (via WTSQueryUserToken + CreateProcessAsUserW) and interactive console mode.
+fn lock_windows_workstation() -> Result<()> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::RemoteDesktop::{
+        WTSDisconnectSession, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+        WTS_CURRENT_SERVER_HANDLE,
+    };
+    use windows::Win32::System::Shutdown::LockWorkStation;
+    use windows::Win32::System::Threading::{
+        CreateProcessAsUserW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    unsafe {
+        // 1. Try Session-0 -> Active Console Session user-token launch of LockWorkStation
+        let session_id = WTSGetActiveConsoleSessionId();
+        if session_id != 0xFFFF_FFFF {
+            let mut user_token = HANDLE::default();
+            if WTSQueryUserToken(session_id, &mut user_token).is_ok() {
+                let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
+                let mut cmdline: Vec<u16> = "rundll32.exe user32.dll,LockWorkStation\0"
+                    .encode_utf16()
+                    .collect();
+                let si = STARTUPINFOW {
+                    cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                    lpDesktop: PWSTR(desktop.as_mut_ptr()),
+                    ..Default::default()
+                };
+                let mut pi = PROCESS_INFORMATION::default();
+                let created = CreateProcessAsUserW(
+                    user_token,
+                    PCWSTR::null(),
+                    PWSTR(cmdline.as_mut_ptr()),
+                    None,
+                    None,
+                    false,
+                    CREATE_NO_WINDOW,
+                    None,
+                    PCWSTR::null(),
+                    &si,
+                    &mut pi,
+                );
+                let _ = CloseHandle(user_token);
+                if created.is_ok() {
+                    let _ = CloseHandle(pi.hThread);
+                    let _ = CloseHandle(pi.hProcess);
+                    return Ok(());
+                }
+            }
+        }
+
+        // 2. Interactive fallback (e.g. --console mode)
+        if LockWorkStation().is_ok() {
+            return Ok(());
+        }
+
+        // 3. Final Session-0 fallback: disconnect active console session to lock screen
+        if session_id != 0xFFFF_FFFF
+            && WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, session_id, false).is_ok()
+        {
+            return Ok(());
+        }
+    }
+
+    Err(anyhow!("Unable to lock Windows workstation"))
 }
