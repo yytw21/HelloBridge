@@ -81,8 +81,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             log("系统蓝牙伴侣设备绑定成功！已启用系统级双重保活 (${mac ?: "已关联"})")
+            android.widget.Toast.makeText(this, "系统蓝牙伴侣绑定成功！双重保活已生效", android.widget.Toast.LENGTH_LONG).show()
+            refreshCompanionButton()
         } else {
             log("已取消系统伴侣设备绑定")
+            android.widget.Toast.makeText(this, "已取消系统蓝牙伴侣绑定", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -96,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
         requestNeededPermissions()
         refreshStatus()
+        refreshCompanionButton()
         if (CryptoManager.loadPairedPc(this) != null) {
             ensureWakeListenersRunning()
         }
@@ -151,6 +155,21 @@ class MainActivity : AppCompatActivity() {
                 data = Uri.fromParts("package", packageName, null)
             }
             startActivity(intent)
+        }
+    }
+
+    private fun refreshCompanionButton() {
+        val btn = findViewById<Button>(R.id.btnCompanionBind) ?: return
+        val cdm = getSystemService(CompanionDeviceManager::class.java)
+        val count = try {
+            cdm?.myAssociations?.size ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        btn.text = if (count > 0) {
+            "已绑定系统蓝牙伴侣（双重保活已生效）"
+        } else {
+            "绑定系统蓝牙伴侣（双重保活）"
         }
     }
 
