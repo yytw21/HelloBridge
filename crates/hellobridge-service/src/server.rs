@@ -705,12 +705,22 @@ async fn handle_pipe_request(
                     "手机信号已丢失，{} / {} 秒后自动锁屏",
                     away, snap.away_timeout_secs
                 ),
-                (true, Some(r), None) if snap.armed_near => format!(
-                    "已布防 · {} 在附近（{} dBm，阈值 {} dBm）",
-                    snap.device_name.as_deref().unwrap_or("手机"),
-                    r,
-                    snap.rssi_threshold
-                ),
+                (true, Some(r), None) if snap.armed_near => {
+                    if snap.rssi_threshold <= -120 {
+                        format!(
+                            "已布防（断开锁屏模式）· {} 在线（{} dBm）",
+                            snap.device_name.as_deref().unwrap_or("手机"),
+                            r
+                        )
+                    } else {
+                        format!(
+                            "已布防 · {} 在附近（{} dBm，阈值 {} dBm）",
+                            snap.device_name.as_deref().unwrap_or("手机"),
+                            r,
+                            snap.rssi_threshold
+                        )
+                    }
+                }
                 (true, Some(r), None) => format!(
                     "等待靠近以布防 · 当前 {} dBm（需 >= {} dBm）",
                     r, snap.rssi_threshold

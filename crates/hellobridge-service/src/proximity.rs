@@ -110,17 +110,23 @@ impl ProximityMonitor {
 
         let signal_lost = g
             .last_seen
-            .map(|t| now.duration_since(t) > Duration::from_secs(5))
+            .map(|t| now.duration_since(t) > Duration::from_secs(6))
             .unwrap_or(true);
 
         if signal_lost {
             g.ema_rssi = None;
         }
 
-        let is_near = !signal_lost
-            && g.ema_rssi
-                .map(|r| r >= g.rssi_threshold as f32)
-                .unwrap_or(false);
+        // When rssi_threshold <= -120, operate in Disconnect-Only mode:
+        // ANY received BLE beacon counts as present, preventing false locks from RSSI jitter.
+        let is_near = if g.rssi_threshold <= -120 {
+            !signal_lost
+        } else {
+            !signal_lost
+                && g.ema_rssi
+                    .map(|r| r >= g.rssi_threshold as f32)
+                    .unwrap_or(false)
+        };
 
         if is_near {
             if !g.armed_near {

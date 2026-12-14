@@ -141,7 +141,7 @@ impl Default for ProximityLockConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            rssi_threshold: -80,
+            rssi_threshold: -127, // -127 = disconnect-only mode (any received BLE beacon keeps PC unlocked)
             away_timeout_secs: 15,
         }
     }

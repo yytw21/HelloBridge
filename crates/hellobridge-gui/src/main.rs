@@ -1025,8 +1025,13 @@ impl eframe::App for HelloBridgeApp {
                         ui.add_space(8.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("触发距离：").color(TEXT_MUTED).size(13.0));
-                            for (label, rssi) in [("近 (~2-3m)", -70_i16), ("中 (~4-6m)", -80_i16), ("远 (~7-10m)", -88_i16)] {
+                            ui.label(RichText::new("判定模式：").color(TEXT_MUTED).size(13.0));
+                            for (label, rssi) in [
+                                ("仅蓝牙断开 (推荐)", -127_i16),
+                                ("近 (~2-3m)", -70_i16),
+                                ("中 (~4-6m)", -80_i16),
+                                ("远 (~7-10m)", -88_i16),
+                            ] {
                                 let selected = prox_cfg.rssi_threshold == rssi;
                                 let btn = egui::Button::new(
                                     RichText::new(label)
