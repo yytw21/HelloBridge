@@ -1,5 +1,6 @@
 mod ble;
 mod config;
+mod proximity;
 mod server;
 
 use anyhow::Result;

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use hellobridge_proto::{EncryptedCredential, PairedDevice, DEFAULT_NET_PORT};
+use hellobridge_proto::{EncryptedCredential, PairedDevice, ProximityLockConfig, DEFAULT_NET_PORT};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ pub struct ServiceConfig {
     pub paired_devices: Vec<PairedDevice>,
     #[serde(default)]
     pub preferred_device_id: Option<String>,
+    #[serde(default)]
+    pub proximity_lock: ProximityLockConfig,
 }
 
 impl Default for ServiceConfig {
@@ -22,6 +24,7 @@ impl Default for ServiceConfig {
             encrypted_credential: None,
             paired_devices: Vec::new(),
             preferred_device_id: None,
+            proximity_lock: ProximityLockConfig::default(),
         }
     }
 }

@@ -125,6 +125,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val swProximity = findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.swProximity)
+        swProximity.isChecked = CryptoManager.isProximityEnabled(this)
+        swProximity.setOnCheckedChangeListener { _, isChecked ->
+            CryptoManager.setProximityEnabled(this, isChecked)
+            val svc = Intent(this, BridgeForegroundService::class.java)
+            ContextCompat.startForegroundService(this, svc)
+            log(if (isChecked) "已开启离席自动锁屏 BLE 广播（请在电脑端同步开启开关）" else "已关闭离席自动锁屏 BLE 广播")
+        }
+
         findViewById<Button>(R.id.btnStartService).setOnClickListener {
             ensureWakeListenersRunning()
         }
@@ -202,6 +211,7 @@ class MainActivity : AppCompatActivity() {
         val perms = mutableListOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
             Manifest.permission.CAMERA
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

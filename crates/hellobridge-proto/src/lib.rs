@@ -24,6 +24,9 @@ pub const BLE_PAIR_RESP_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000012"
 /// Custom BLE Service UUID always available for authenticated Phone -> PC control (e.g. Remote Lock).
 pub const BLE_CONTROL_SERVICE_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000020";
 pub const BLE_CONTROL_CHAR_UUID: &str = "7e110b01-8890-4a1c-9c3a-000000000021";
+/// BLE Manufacturer Company ID & 4-byte magic prefix for Proximity Auto-Lock presence beacons.
+pub const BLE_PRESENCE_COMPANY_ID: u16 = 0xFFFF;
+pub const BLE_PRESENCE_MAGIC: &[u8; 4] = b"HBP1";
 /// Default LAN UDP/TCP port for HelloBridge wake & unlock protocol.
 pub const DEFAULT_NET_PORT: u16 = 47832;
 /// Named pipe connecting Credential Provider DLL (LogonUI) to HelloBridgeService.
@@ -128,6 +131,23 @@ pub enum WireMessage {
 
 /// IPC messages over `\\.\pipe\HelloBridgeService` between `HelloBridgeCP.dll` and `HelloBridgeService.exe`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProximityLockConfig {
+    pub enabled: bool,
+    pub rssi_threshold: i16,
+    pub away_timeout_secs: u64,
+}
+
+impl Default for ProximityLockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rssi_threshold: -80,
+            away_timeout_secs: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum PipeRequest {
     StartUnlockSession {
@@ -140,6 +160,7 @@ pub enum PipeRequest {
     CancelUnlockSession {
         session_id: String,
     },
+    GetProximityStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,6 +341,16 @@ pub fn compute_lock_mac(
     let msg = format!("HelloBridge-Lock-v1|{device_id}|{timestamp_ms}|{nonce_b64}");
     mac.update(msg.as_bytes());
     B64.encode(mac.finalize().into_bytes())
+}
+
+pub fn compute_presence_tag(pair_key: &[u8; 32]) -> [u8; 8] {
+    let mut h = Sha256::new();
+    h.update(pair_key);
+    h.update(b"HelloBridge-Presence-v1");
+    let digest = h.finalize();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest[..8]);
+    out
 }
 
 pub fn verify_lock_mac(

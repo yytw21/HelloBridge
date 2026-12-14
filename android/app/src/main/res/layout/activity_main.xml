@@ -196,6 +196,15 @@
                     app:backgroundTint="#E11D48"
                     app:cornerRadius="12dp" />
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swProximity"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="离席自动锁屏广播（BLE 距离感应）"
+                    android:textColor="#1E293B"
+                    android:textSize="14sp" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnStartService"
                     android:layout_width="match_parent"

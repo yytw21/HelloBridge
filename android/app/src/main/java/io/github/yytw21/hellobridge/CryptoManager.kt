@@ -274,4 +274,23 @@ object CryptoManager {
             put("mac_b64", macB64)
         }.toString()
     }
+
+    fun computePresenceTag(pairKey: ByteArray): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(pairKey)
+        md.update("HelloBridge-Presence-v1".toByteArray(Charsets.UTF_8))
+        return md.digest().copyOfRange(0, 8)
+    }
+
+    fun isProximityEnabled(ctx: Context): Boolean {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("proximity_enabled", false)
+    }
+
+    fun setProximityEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("proximity_enabled", enabled)
+            .apply()
+    }
 }

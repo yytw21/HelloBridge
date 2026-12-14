@@ -7,8 +7,8 @@ use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke
 use hellobridge_proto::{
     compute_password_proof_b64, derive_pair_key_and_sas, encrypt_credential,
     generate_static_keypair, random_bytes_32, wrap_unlock_key_for_pairing, CredentialPayload,
-    EncryptedCredential, PairedDevice, PairingQrPayload, PipeRequest, PipeResponse, WireMessage,
-    DEFAULT_NET_PORT, PIPE_NAME,
+    EncryptedCredential, PairedDevice, PairingQrPayload, PipeRequest, PipeResponse,
+    ProximityLockConfig, WireMessage, DEFAULT_NET_PORT, PIPE_NAME,
 };
 use qrcode::QrCode;
 use rand::Rng;
@@ -42,6 +42,8 @@ struct ConfigFile {
     paired_devices: Vec<PairedDevice>,
     #[serde(default)]
     preferred_device_id: Option<String>,
+    #[serde(default)]
+    proximity_lock: ProximityLockConfig,
 }
 
 fn load_cfg() -> ConfigFile {
@@ -59,6 +61,7 @@ fn load_cfg() -> ConfigFile {
         encrypted_credential: None,
         paired_devices: Vec::new(),
         preferred_device_id: None,
+        proximity_lock: ProximityLockConfig::default(),
     }
 }
 
@@ -128,6 +131,8 @@ struct SharedUiState {
     config: ConfigFile,
     unlock_status: String,
     unlock_ok: Option<bool>,
+    proximity_status_msg: String,
+    proximity_status_code: String,
 }
 
 struct HelloBridgeApp {
@@ -146,20 +151,50 @@ impl HelloBridgeApp {
         apply_fluent_theme(&cc.egui_ctx);
         let cfg = load_cfg();
         let username = std::env::var("USERNAME").unwrap_or_default();
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let shared = Arc::new(Mutex::new(SharedUiState {
+            status_msg: "请填写当前 Windows 登录密码，点击下方按钮生成一次性配对二维码。".into(),
+            status_is_error: false,
+            status_is_success: false,
+            qr_json: None,
+            qr_expires_at: None,
+            paired_sas: None,
+            pending_approval: None,
+            config: cfg,
+            unlock_status: String::new(),
+            unlock_ok: None,
+            proximity_status_msg: "正在连接后台服务...".into(),
+            proximity_status_code: "disabled".into(),
+        }));
+
+        // Background 1.5s poll for live BLE Proximity RSSI status
+        let shared_poll = shared.clone();
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if let Ok(client) = ClientOptions::new().open(PIPE_NAME) {
+                    let (reader, mut writer) = tokio::io::split(client);
+                    let mut lines = BufReader::new(reader).lines();
+                    if let Ok(mut b) = serde_json::to_vec(&PipeRequest::GetProximityStatus) {
+                        b.push(b'\n');
+                        if writer.write_all(&b).await.is_ok() {
+                            if let Ok(Some(line)) = lines.next_line().await {
+                                if let Ok(resp) = serde_json::from_str::<PipeResponse>(&line) {
+                                    if let Ok(mut st) = shared_poll.lock() {
+                                        st.proximity_status_code = resp.status;
+                                        st.proximity_status_msg = resp.message;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
         Self {
-            rt: tokio::runtime::Runtime::new().expect("tokio runtime"),
-            shared: Arc::new(Mutex::new(SharedUiState {
-                status_msg: "请填写当前 Windows 登录密码，点击下方按钮生成一次性配对二维码。".into(),
-                status_is_error: false,
-                status_is_success: false,
-                qr_json: None,
-                qr_expires_at: None,
-                paired_sas: None,
-                pending_approval: None,
-                config: cfg,
-                unlock_status: String::new(),
-                unlock_ok: None,
-            })),
+            rt,
+            shared,
             domain: ".".into(),
             username,
             password: String::new(),
@@ -952,6 +987,97 @@ impl eframe::App for HelloBridgeApp {
                             };
                             ui.label(RichText::new(&unlock_status).color(col).size(13.0));
                         }
+                    });
+
+                    ui.add_space(14.0);
+
+                    // Card 4: BLE Proximity Auto-Lock
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (mut prox_cfg, prox_msg, prox_code) = {
+                            let st = self.shared.lock().unwrap();
+                            (
+                                st.config.proximity_lock.clone(),
+                                st.proximity_status_msg.clone(),
+                                st.proximity_status_code.clone(),
+                            )
+                        };
+                        let mut changed = false;
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("第三步 · 离席自动锁屏（BLE 距离感应）")
+                                    .size(15.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.checkbox(&mut prox_cfg.enabled, "启用自动锁屏").changed() {
+                                    changed = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new("需在手机端同步开启「离席自动锁屏广播」。先检测到手机在附近后，离开超出距离持续达到延迟时间即自动锁屏。")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("触发距离：").color(TEXT_MUTED).size(13.0));
+                            for (label, rssi) in [("近 (~2-3m)", -70_i16), ("中 (~4-6m)", -80_i16), ("远 (~7-10m)", -88_i16)] {
+                                let selected = prox_cfg.rssi_threshold == rssi;
+                                let btn = egui::Button::new(
+                                    RichText::new(label)
+                                        .size(12.5)
+                                        .color(if selected { Color32::WHITE } else { TEXT_PRIMARY }),
+                                )
+                                .fill(if selected { ACCENT_BLUE } else { Color32::from_rgb(241, 245, 249) })
+                                .rounding(Rounding::same(8.0));
+                                if ui.add(btn).clicked() && !selected {
+                                    prox_cfg.rssi_threshold = rssi;
+                                    changed = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("离开延迟：").color(TEXT_MUTED).size(13.0));
+                            for secs in [10_u64, 15_u64, 30_u64] {
+                                let selected = prox_cfg.away_timeout_secs == secs;
+                                let btn = egui::Button::new(
+                                    RichText::new(format!("{secs} 秒"))
+                                        .size(12.5)
+                                        .color(if selected { Color32::WHITE } else { TEXT_PRIMARY }),
+                                )
+                                .fill(if selected { ACCENT_BLUE } else { Color32::from_rgb(241, 245, 249) })
+                                .rounding(Rounding::same(8.0));
+                                if ui.add(btn).clicked() && !selected {
+                                    prox_cfg.away_timeout_secs = secs;
+                                    changed = true;
+                                }
+                            }
+                        });
+
+                        if changed {
+                            let mut fresh = load_cfg();
+                            fresh.proximity_lock = prox_cfg;
+                            let _ = save_cfg(&fresh);
+                            if let Ok(mut st) = self.shared.lock() {
+                                st.config = fresh;
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        let pcol = match prox_code.as_str() {
+                            "armed_near" => EMERALD,
+                            "away_counting" => AMBER,
+                            "waiting_near" => ACCENT_CYAN,
+                            _ => TEXT_MUTED,
+                        };
+                        ui.label(RichText::new(&prox_msg).color(pcol).size(13.0));
                     });
                 });
             });

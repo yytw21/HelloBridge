@@ -1,5 +1,6 @@
 use crate::ble::BleGattUnlockServer;
 use crate::config::{load_config, save_config, ServiceConfig};
+use crate::proximity::ProximityMonitor;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hellobridge_proto::{
@@ -37,6 +38,7 @@ pub struct AppState {
     pub config: ServiceConfig,
     pub sessions: HashMap<String, ActiveSession>,
     pub ble: BleGattUnlockServer,
+    pub proximity: Arc<ProximityMonitor>,
 }
 
 pub async fn run_service_loop(
@@ -45,13 +47,40 @@ pub async fn run_service_loop(
 ) -> Result<()> {
     let config = load_config(&config_path)?;
     let port = config.port;
+    let proximity = Arc::new(ProximityMonitor::start(&config));
     let (ble_rx_tx, mut ble_rx_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let state = Arc::new(Mutex::new(AppState {
         config_path,
         config,
         sessions: HashMap::new(),
         ble: BleGattUnlockServer::new(ble_rx_tx),
+        proximity: proximity.clone(),
     }));
+
+    let state_prox = state.clone();
+    let prox_task = tokio::spawn(async move {
+        let mut tick_count: u64 = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tick_count += 1;
+            let should_lock = {
+                let mut guard = state_prox.lock().await;
+                if tick_count % 3 == 0 {
+                    if let Ok(fresh) = load_config(&guard.config_path) {
+                        guard.proximity.sync_config(&fresh);
+                        guard.config = fresh;
+                    }
+                }
+                let has_unlock = !guard.sessions.is_empty();
+                guard.proximity.tick_should_lock(has_unlock)
+            };
+            if should_lock {
+                if let Err(e) = lock_windows_workstation() {
+                    warn!("Proximity auto-lock failed: {e}");
+                }
+            }
+        }
+    });
 
     let state_ble = state.clone();
     let ble_task = tokio::spawn(async move {
@@ -129,6 +158,7 @@ pub async fn run_service_loop(
         guard.ble.shutdown_all();
         guard.sessions.clear();
     }
+    prox_task.abort();
     ble_task.abort();
     tcp_task.abort();
     udp_task.abort();
@@ -643,6 +673,55 @@ async fn handle_pipe_request(
             PipeResponse {
                 status: "cancelled".into(),
                 message: "Session cancelled".into(),
+                domain: None,
+                username: None,
+                password: None,
+            }
+        }
+        PipeRequest::GetProximityStatus => {
+            let guard = state.lock().await;
+            let snap = guard.proximity.snapshot();
+            let status_str = if !snap.enabled {
+                "disabled"
+            } else if let Some(away) = snap.away_elapsed_secs {
+                "away_counting"
+            } else if snap.armed_near {
+                "armed_near"
+            } else {
+                "waiting_near"
+            };
+            let msg = match (snap.enabled, snap.rssi_dbm, snap.away_elapsed_secs) {
+                (false, Some(r), _) => format!(
+                    "已关闭（当前检测到 {} 信号: {} dBm）",
+                    snap.device_name.as_deref().unwrap_or("手机"),
+                    r
+                ),
+                (false, None, _) => "已关闭（打开开关后开始监测手机距离）".into(),
+                (true, Some(r), Some(away)) => format!(
+                    "手机正在离开：{} dBm（阈值 {} dBm），{} / {} 秒后自动锁屏",
+                    r, snap.rssi_threshold, away, snap.away_timeout_secs
+                ),
+                (true, None, Some(away)) => format!(
+                    "手机信号已丢失，{} / {} 秒后自动锁屏",
+                    away, snap.away_timeout_secs
+                ),
+                (true, Some(r), None) if snap.armed_near => format!(
+                    "已布防 · {} 在附近（{} dBm，阈值 {} dBm）",
+                    snap.device_name.as_deref().unwrap_or("手机"),
+                    r,
+                    snap.rssi_threshold
+                ),
+                (true, Some(r), None) => format!(
+                    "等待靠近以布防 · 当前 {} dBm（需 >= {} dBm）",
+                    r, snap.rssi_threshold
+                ),
+                (true, None, None) => {
+                    "等待手机蓝牙信号（请确认手机端已开启「离席自动锁屏广播」）".into()
+                }
+            };
+            PipeResponse {
+                status: status_str.into(),
+                message: msg,
                 domain: None,
                 username: None,
                 password: None,
