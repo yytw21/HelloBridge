@@ -6,16 +6,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Triggered directly by Android's system Bluetooth stack via PendingIntent BLE hardware filter
  * even when the HelloBridge app is not running.
- * Immediately launches UnlockActivity (0ms wait) so Face/Fingerprint pops up while BLE GATT
- * reads the challenge in parallel in the background!
+ * Always reads and validates the BLE GATT challenge (type == unlock_challenge, target_device_id
+ * matches this phone, and session_id not yet seen) BEFORE waking the screen or showing BiometricPrompt.
  */
 class BleWakeReceiver : BroadcastReceiver() {
     companion object {
-        @Volatile private var lastTriggerMs: Long = 0L
+        @Volatile private var lastPollMs: Long = 0L
+        private val polling = AtomicBoolean(false)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -32,16 +37,30 @@ class BleWakeReceiver : BroadcastReceiver() {
         val dev = results.firstOrNull()?.device ?: return
 
         val now = System.currentTimeMillis()
-        // Never pop up again while UnlockActivity is already visible or within 15s cooldown after an attempt
         if (UnlockActivity.isShowing.get()) return
-        if (now - UnlockActivity.lastFinishedMs < 15_000) return
-        if (now - lastTriggerMs < 15_000) return
-        lastTriggerMs = now
+        if (now - UnlockActivity.lastFinishedMs < 6_000) return
+        if (now - lastPollMs < 3_000) return
+        if (!polling.compareAndSet(false, true)) return
+        lastPollMs = now
 
         val appCtx = context.applicationContext
-        if (CryptoManager.loadPairedPc(appCtx) == null) return
+        if (CryptoManager.loadPairedPc(appCtx) == null) {
+            polling.set(false)
+            return
+        }
 
-        // Speculative parallel wake: pop up BiometricPrompt immediately while UnlockActivity reads BLE GATT challenge!
-        WakeCoordinator.launchSpeculativeBleUnlock(appCtx, dev.address)
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val challengeJson = BleGattClient.readChallenge(appCtx, dev)
+                if (challengeJson.contains("unlock_challenge")) {
+                    WakeCoordinator.handleIncomingChallenge(appCtx, challengeJson, "", dev.address)
+                }
+            } catch (_: Exception) {
+            } finally {
+                polling.set(false)
+                pendingResult.finish()
+            }
+        }
     }
 }

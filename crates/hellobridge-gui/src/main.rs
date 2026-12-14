@@ -393,7 +393,7 @@ impl HelloBridgeApp {
                                             srv.set_response(out);
                                         }
                                         let mut cfg = load_cfg();
-                                        cfg.paired_devices.retain(|d| d.device_id != device_id);
+                                        cfg.paired_devices.retain(|d| d.device_id != device_id && d.device_name != device_name);
                                         cfg.paired_devices.push(PairedDevice {
                                             device_id: device_id.clone(),
                                             device_name: device_name.clone(),
@@ -534,7 +534,7 @@ impl HelloBridgeApp {
                                                 let _ = writer.write_all(&out).await;
                                             }
                                             let mut cfg = load_cfg();
-                                            cfg.paired_devices.retain(|d| d.device_id != device_id);
+                                            cfg.paired_devices.retain(|d| d.device_id != device_id && d.device_name != device_name);
                                             cfg.paired_devices.push(PairedDevice {
                                                 device_id: device_id.clone(),
                                                 device_name: device_name.clone(),
