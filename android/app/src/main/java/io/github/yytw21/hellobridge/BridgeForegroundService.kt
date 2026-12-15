@@ -9,9 +9,14 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.ParcelUuid
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class BridgeForegroundService : Service() {
     companion object {
@@ -32,24 +38,31 @@ class BridgeForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var udpSocket: DatagramSocket? = null
     private var presenceCallback: AdvertiseCallback? = null
+    private var unlockScanCallback: ScanCallback? = null
+    private val bleConnecting = AtomicBoolean(false)
+    @Volatile private var lastBlePollMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
         WakeCoordinator.ensureNotificationChannels(this)
         startForeground(NOTIF_ID, buildPersistentNotification())
-        // Register system-managed BLE PendingIntent hardware filter scan (survives swiping app away)
+        // 1. System-managed PendingIntent hardware filter scan (backup if process dies)
         WakeCoordinator.registerSystemBleWakeScan(this)
+        // 2. Direct in-process hardware-filtered BLE ScanCallback (reliably fires with screen OFF!)
+        startInProcessUnlockScan()
         syncPresenceAdvertising()
         startUdpListener()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         WakeCoordinator.registerSystemBleWakeScan(this)
+        startInProcessUnlockScan()
         syncPresenceAdvertising()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        stopInProcessUnlockScan()
         stopPresenceAdvertising()
         udpSocket?.close()
         scope.cancel()
@@ -57,6 +70,79 @@ class BridgeForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    @SuppressLint("MissingPermission")
+    private fun startInProcessUnlockScan() {
+        if (unlockScanCallback != null) return
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val bm = getSystemService(BluetoothManager::class.java) ?: return
+        val scanner = bm.adapter?.bluetoothLeScanner ?: return
+
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
+            .build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setReportDelay(0)
+            .build()
+
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                val dev = result?.device ?: return
+                val now = System.currentTimeMillis()
+                if (UnlockActivity.isShowing.get()) return
+                if (now - UnlockActivity.lastFinishedMs < 6_000) return
+                if (now - lastBlePollMs < 2_500) return
+                if (!bleConnecting.compareAndSet(false, true)) return
+                lastBlePollMs = now
+
+                scope.launch {
+                    try {
+                        val challengeJson = BleGattClient.readChallenge(this@BridgeForegroundService, dev)
+                        if (challengeJson.contains("unlock_challenge")) {
+                            WakeCoordinator.handleIncomingChallenge(
+                                this@BridgeForegroundService,
+                                challengeJson,
+                                peerIp = "",
+                                bleAddr = dev.address
+                            )
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        bleConnecting.set(false)
+                    }
+                }
+            }
+        }
+        unlockScanCallback = cb
+        try {
+            scanner.startScan(listOf(filter), settings, cb)
+        } catch (_: Exception) {
+            unlockScanCallback = null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopInProcessUnlockScan() {
+        val cb = unlockScanCallback ?: return
+        unlockScanCallback = null
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val bm = getSystemService(BluetoothManager::class.java) ?: return
+        try {
+            bm.adapter?.bluetoothLeScanner?.stopScan(cb)
+        } catch (_: Exception) {
+        }
+    }
 
     @SuppressLint("MissingPermission")
     private fun syncPresenceAdvertising() {
