@@ -280,6 +280,7 @@ impl HelloBridgeApp {
         };
         let qr_json = serde_json::to_string(&qr).unwrap_or_default();
 
+        let pc_name_for_ble = cfg.pc_name.clone();
         {
             let mut st = self.shared.lock().unwrap();
             st.config = cfg;
@@ -320,7 +321,7 @@ impl HelloBridgeApp {
             tokio::time::sleep(Duration::from_millis(120)).await;
 
             let (ble_req_tx, mut ble_req_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-            let ble_server = match ble_pair::BleGattPairServer::start(ble_req_tx) {
+            let ble_server = match ble_pair::BleGattPairServer::start(&pc_name_for_ble, ble_req_tx) {
                 Ok(srv) => Some(srv),
                 Err(e) => {
                     if let Ok(mut st) = shared.lock() {

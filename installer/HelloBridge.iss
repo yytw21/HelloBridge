@@ -1,7 +1,7 @@
 ; HelloBridge Windows x64 Installer Script (Inno Setup 6)
 
 #define MyAppName "HelloBridge"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #define MyAppPublisher "yytw21"
 #define MyAppURL "https://github.com/yytw21/HelloBridge"
 #define MyAppExeName "hellobridge-gui.exe"
@@ -41,6 +41,7 @@ Source: "..\native\HelloBridgeCP\out\HelloBridgeCP.dll"; DestDir: "{sys}"; Flags
 Source: "..\scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]

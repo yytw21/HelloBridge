@@ -29,7 +29,7 @@ class PcLinkKeeper(private val ctx: Context) {
         val CHALLENGE_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000023")
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private const val PREFS = "pc_link"
-        private const val KEY_ADDR = "addr"
+        private const val KEY_ADDR = "addr_v2"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -57,7 +57,7 @@ class PcLinkKeeper(private val ctx: Context) {
     }
 
     private fun subscribe(g: BluetoothGatt) {
-        val ch = g.getService(BleGattClient.CONTROL_SERVICE_UUID)?.getCharacteristic(NOTIFY_UUID)
+        val ch = BleGattClient.controlServiceUuid(ctx)?.let { g.getService(it) }?.getCharacteristic(NOTIFY_UUID)
         if (ch == null) { retryLater(forgetAddr = false); return }
         g.setCharacteristicNotification(ch, true)
         val d = ch.getDescriptor(CCCD) ?: return
@@ -87,7 +87,7 @@ class PcLinkKeeper(private val ctx: Context) {
 
     private suspend fun connectLoopInner() {
         if (!hasBlePerms()) { main.postDelayed({ if (!stopped) scope.launch { connectLoop() } }, 30_000); return }
-        if (CryptoManager.loadPairedPc(ctx) == null) return
+        val controlUuid = BleGattClient.controlServiceUuid(ctx) ?: return
         val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var dev: BluetoothDevice? = prefs.getString(KEY_ADDR, null)?.let {
@@ -95,7 +95,7 @@ class PcLinkKeeper(private val ctx: Context) {
         }
         if (dev == null) {
             dev = try {
-                BleGattClient.scanForServiceDevice(ctx, BleGattClient.CONTROL_SERVICE_UUID, timeoutMs = 15000)
+                BleGattClient.scanForServiceDevice(ctx, controlUuid, timeoutMs = 15000)
             } catch (_: Exception) { null }
             if (dev != null) prefs.edit().putString(KEY_ADDR, dev.address).apply()
         }

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use hellobridge_proto::derive_pc_ble_uuid_u128;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 use windows::{
@@ -44,8 +45,9 @@ pub struct BleGattPairServer {
 }
 
 impl BleGattPairServer {
-    pub fn start(req_tx: UnboundedSender<String>) -> Result<Self> {
-        let create_res = GattServiceProvider::CreateAsync(PAIR_SERVICE_UUID)?.get()?;
+    pub fn start(pc_name: &str, req_tx: UnboundedSender<String>) -> Result<Self> {
+        let pair_uuid = GUID::from_u128(derive_pc_ble_uuid_u128(pc_name, "pair"));
+        let create_res = GattServiceProvider::CreateAsync(pair_uuid)?.get()?;
         let provider = create_res.ServiceProvider()?;
         let service = provider.Service()?;
 

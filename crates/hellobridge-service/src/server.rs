@@ -49,11 +49,12 @@ pub async fn run_service_loop(
     let port = config.port;
     let proximity = Arc::new(ProximityMonitor::start(&config));
     let (ble_rx_tx, mut ble_rx_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let ble = BleGattUnlockServer::new(ble_rx_tx, config.pc_name.clone());
     let state = Arc::new(Mutex::new(AppState {
         config_path,
         config,
         sessions: HashMap::new(),
-        ble: BleGattUnlockServer::new(ble_rx_tx),
+        ble,
         proximity: proximity.clone(),
     }));
 

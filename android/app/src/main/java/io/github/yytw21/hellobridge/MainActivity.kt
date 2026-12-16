@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
         etPairJson = findViewById(R.id.etPairJson)
 
         requestNeededPermissions()
+        migrateCompanionBindingsV2()
         refreshStatus()
         refreshCompanionButton()
         if (CryptoManager.loadPairedPc(this) != null) {
@@ -173,24 +174,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Drops every system companion binding this app holds (e.g. before binding a newly paired PC). */
+    private fun clearCompanionAssociations() {
+        val cdm = getSystemService(CompanionDeviceManager::class.java) ?: return
+        try {
+            for (a in cdm.myAssociations) {
+                try { cdm.disassociate(a.id) } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Up to v0.1.1 every HelloBridge PC advertised the same BLE UUID, so the companion picker could bind
+     * a stranger's PC. Drop those old bindings once; the user re-binds and only sees their paired PC.
+     */
+    private fun migrateCompanionBindingsV2() {
+        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+        if (prefs.getBoolean("companion_v2", false)) return
+        val hadAny = try {
+            (getSystemService(CompanionDeviceManager::class.java)?.myAssociations?.size ?: 0) > 0
+        } catch (_: Exception) { false }
+        clearCompanionAssociations()
+        prefs.edit().putBoolean("companion_v2", true).apply()
+        if (hadAny) log("蓝牙协议已升级：旧的系统蓝牙伴侣绑定已清除，请重新点击绑定")
+    }
+
     private fun requestCompanionAssociation() {
         val cdm = getSystemService(CompanionDeviceManager::class.java)
         if (cdm == null) {
             log("当前系统不支持 CompanionDeviceManager")
             return
         }
+        // Only the PC this phone is paired with may be bound. Its BLE service UUIDs are derived from
+        // its name, so other HelloBridge PCs nearby never show up in the system picker.
+        val paired = CryptoManager.loadPairedPc(this)
+        if (paired == null) {
+            log("请先扫码配对电脑，再绑定系统蓝牙伴侣")
+            android.widget.Toast.makeText(this, "请先扫码配对电脑，再绑定系统蓝牙伴侣", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         try {
             val unlockBleFilter = BluetoothLeDeviceFilter.Builder()
                 .setScanFilter(
                     ScanFilter.Builder()
-                        .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
+                        .setServiceUuid(ParcelUuid(BleGattClient.deriveServiceUuid(paired.pcName, "unlock")))
                         .build()
                 )
                 .build()
             val controlBleFilter = BluetoothLeDeviceFilter.Builder()
                 .setScanFilter(
                     ScanFilter.Builder()
-                        .setServiceUuid(ParcelUuid(BleGattClient.CONTROL_SERVICE_UUID))
+                        .setServiceUuid(ParcelUuid(BleGattClient.deriveServiceUuid(paired.pcName, "control")))
                         .build()
                 )
                 .build()
@@ -200,7 +235,7 @@ class MainActivity : AppCompatActivity() {
                 .setSingleDevice(false)
                 .build()
 
-            log("正在搜索附近的电脑蓝牙伴侣设备...")
+            log("正在搜索已配对的电脑 ${paired.pcName} ...")
             cdm.associate(
                 req,
                 ContextCompat.getMainExecutor(this),
@@ -344,7 +379,7 @@ class MainActivity : AppCompatActivity() {
                         tvStatus.text = "局域网未连通，正在通过纯蓝牙 BLE 连接电脑..."
                         log("局域网不可达，切换纯蓝牙 BLE GATT 配对 (MAC=${pcBleAddr ?: "扫描"})...")
                     }
-                    reply = BleGattClient.pairOverBle(this@MainActivity, reqJson, pcBleAddr)
+                    reply = BleGattClient.pairOverBle(this@MainActivity, pcName, reqJson, pcBleAddr)
                 }
                 reply ?: throw RuntimeException("局域网与蓝牙 BLE 均未能连接到电脑")
             }
@@ -367,6 +402,9 @@ class MainActivity : AppCompatActivity() {
             val kUnlock = CryptoManager.aesGcmDecrypt(pairKey, wNonce, wCt)
 
             CryptoManager.storePairedPc(this, deviceId, pcName, ips, 47832, pairKey, kUnlock)
+            // A companion binding belongs to the previously paired PC: drop it so it can be re-bound.
+            clearCompanionAssociations()
+            refreshCompanionButton()
             kUnlock.fill(0)
             refreshStatus()
             log("配对成功！已连接 $pcName，安全校验码 SAS：$localSas")

@@ -79,14 +79,14 @@ class UnlockActivity : AppCompatActivity() {
                     } else {
                         BleGattClient.scanForServiceDevice(
                             this@UnlockActivity,
-                            BleGattClient.UNLOCK_SERVICE_UUID,
+                            BleGattClient.deriveServiceUuid(info.pcName, "unlock"),
                             timeoutMs = 4000
                         )
                     }
                     val sess = BleGattClient.openSession(this@UnlockActivity, dev)
                     openSession = sess
                     val raw = sess.readCharacteristic(
-                        BleGattClient.UNLOCK_SERVICE_UUID,
+                        BleGattClient.deriveServiceUuid(info.pcName, "unlock"),
                         BleGattClient.CHALLENGE_CHAR_UUID
                     )
                     val json = JSONObject(raw)
@@ -149,7 +149,7 @@ class UnlockActivity : AppCompatActivity() {
                             try {
                                 val data = (json.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
                                 ch.gattSession.writeChunked(
-                                    BleGattClient.UNLOCK_SERVICE_UUID,
+                                    BleGattClient.deriveServiceUuid(info.pcName, "unlock"),
                                     BleGattClient.RESPONSE_CHAR_UUID,
                                     data
                                 )
@@ -254,7 +254,7 @@ class UnlockActivity : AppCompatActivity() {
             try {
                 val data = (errJson.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
                 existingSession.writeChunked(
-                    BleGattClient.UNLOCK_SERVICE_UUID,
+                    BleGattClient.deriveServiceUuid(info.pcName, "unlock"),
                     BleGattClient.RESPONSE_CHAR_UUID,
                     data
                 )
@@ -304,7 +304,7 @@ class UnlockActivity : AppCompatActivity() {
                     } else {
                         BleGattClient.scanForServiceDevice(
                             this@UnlockActivity,
-                            BleGattClient.UNLOCK_SERVICE_UUID,
+                            BleGattClient.deriveServiceUuid(info.pcName, "unlock"),
                             timeoutMs = 3000
                         )
                     }

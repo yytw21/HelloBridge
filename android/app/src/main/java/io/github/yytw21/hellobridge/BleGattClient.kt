@@ -23,16 +23,54 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("MissingPermission")
 object BleGattClient {
-    val UNLOCK_SERVICE_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000001")
+    // Service UUIDs are derived per PC (see deriveServiceUuid) so a phone only ever sees/binds the
+    // PC it was paired with. Characteristic UUIDs stay fixed: they only exist inside that service.
     val CHALLENGE_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000002")
     val RESPONSE_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000003")
 
-    val PAIR_SERVICE_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000010")
     val PAIR_REQ_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000011")
     val PAIR_RESP_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000012")
 
-    val CONTROL_SERVICE_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000020")
     val CONTROL_CHAR_UUID: UUID = UUID.fromString("7e110b01-8890-4a1c-9c3a-000000000021")
+
+    /**
+     * Must match `hellobridge_proto::derive_pc_ble_uuid_u128` on the PC byte for byte:
+     * SHA-256("HelloBridge-BLE-UUID-v2|" + role + "|" + ascii_upper(trim(pcName))),
+     * bytes 0..4 = 7e 11 0b 02, bytes 4..16 = digest[0..12], then RFC 4122 v4 / variant bits.
+     */
+    fun deriveServiceUuid(pcName: String, role: String): UUID {
+        // Rust uses to_ascii_uppercase(): only a-z change, non-ASCII bytes are kept as-is.
+        val upper = String(pcName.trim().map { if (it in 'a'..'z') it - 32 else it }.toCharArray())
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update("HelloBridge-BLE-UUID-v2|".toByteArray(Charsets.UTF_8))
+        md.update(role.toByteArray(Charsets.UTF_8))
+        md.update("|".toByteArray(Charsets.UTF_8))
+        md.update(upper.toByteArray(Charsets.UTF_8))
+        val digest = md.digest()
+        val b = ByteArray(16)
+        b[0] = 0x7e; b[1] = 0x11; b[2] = 0x0b; b[3] = 0x02
+        System.arraycopy(digest, 0, b, 4, 12)
+        b[6] = ((b[6].toInt() and 0x0f) or 0x40).toByte()
+        b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
+        val bb = java.nio.ByteBuffer.wrap(b)
+        return UUID(bb.long, bb.long)
+    }
+
+    fun pairServiceUuid(pcName: String): UUID = deriveServiceUuid(pcName, "pair")
+
+    /** Unlock service UUID of the paired PC, or null when no PC is paired. */
+    fun unlockServiceUuid(ctx: Context): UUID? =
+        CryptoManager.loadPairedPc(ctx)?.pcName?.let { deriveServiceUuid(it, "unlock") }
+
+    /** Control service UUID of the paired PC, or null when no PC is paired. */
+    fun controlServiceUuid(ctx: Context): UUID? =
+        CryptoManager.loadPairedPc(ctx)?.pcName?.let { deriveServiceUuid(it, "control") }
+
+    private fun requireUnlockUuid(ctx: Context): UUID =
+        unlockServiceUuid(ctx) ?: throw RuntimeException("尚未配对电脑")
+
+    private fun requireControlUuid(ctx: Context): UUID =
+        controlServiceUuid(ctx) ?: throw RuntimeException("尚未配对电脑")
 
     suspend fun scanForServiceDevice(
         ctx: Context,
@@ -91,7 +129,7 @@ object BleGattClient {
     suspend fun readChallenge(ctx: Context, device: BluetoothDevice): String {
         val session = connectAndDiscover(ctx, device)
         try {
-            return session.readCharacteristic(UNLOCK_SERVICE_UUID, CHALLENGE_CHAR_UUID)
+            return session.readCharacteristic(requireUnlockUuid(ctx), CHALLENGE_CHAR_UUID)
         } finally {
             session.close()
         }
@@ -101,7 +139,7 @@ object BleGattClient {
         val session = connectAndDiscover(ctx, device)
         try {
             val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
-            session.writeChunked(UNLOCK_SERVICE_UUID, RESPONSE_CHAR_UUID, data)
+            session.writeChunked(requireUnlockUuid(ctx), RESPONSE_CHAR_UUID, data)
         } finally {
             session.close()
         }
@@ -111,48 +149,50 @@ object BleGattClient {
         val bm = ctx.getSystemService(BluetoothManager::class.java)
         val adapter = bm?.adapter
         val data = (jsonLine.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
+        val controlUuid = requireControlUuid(ctx)
 
         if (!knownBleMac.isNullOrBlank() && adapter != null) {
             try {
                 val dev = adapter.getRemoteDevice(knownBleMac)
                 val session = connectAndDiscover(ctx, dev)
                 try {
-                    session.writeChunked(CONTROL_SERVICE_UUID, CONTROL_CHAR_UUID, data)
+                    session.writeChunked(controlUuid, CONTROL_CHAR_UUID, data)
                     return
                 } finally {
                     session.close()
                 }
             } catch (_: Exception) {
-                // Fall back to scanning CONTROL_SERVICE_UUID
+                // Fall back to scanning the paired PC's Control service
             }
         }
 
-        val dev = scanForServiceDevice(ctx, CONTROL_SERVICE_UUID, timeoutMs = 8000)
+        val dev = scanForServiceDevice(ctx, controlUuid, timeoutMs = 8000)
         val session = connectAndDiscover(ctx, dev)
         try {
-            session.writeChunked(CONTROL_SERVICE_UUID, CONTROL_CHAR_UUID, data)
+            session.writeChunked(controlUuid, CONTROL_CHAR_UUID, data)
         } finally {
             session.close()
         }
     }
 
-    suspend fun pairOverBle(ctx: Context, pairReqJson: String, pcBleAddr: String?): String {
+    suspend fun pairOverBle(ctx: Context, pcName: String, pairReqJson: String, pcBleAddr: String?): String {
+        val pairUuid = pairServiceUuid(pcName)
         // Note: Do NOT pass public hardware BD_ADDR as fallbackMac here because Windows BLE
         // advertises using a Resolvable Private Random MAC (RPA); connecting to the public
-        // MAC over TRANSPORT_LE hangs 12000ms. Instead scan exclusively for PAIR_SERVICE_UUID.
+        // MAC over TRANSPORT_LE hangs 12000ms. Instead scan exclusively for this PC's pair service UUID.
         val dev = try {
-            scanForServiceDevice(ctx, PAIR_SERVICE_UUID, fallbackMac = null, timeoutMs = 10000)
+            scanForServiceDevice(ctx, pairUuid, fallbackMac = null, timeoutMs = 10000)
         } catch (_: Exception) {
             throw RuntimeException("未搜到电脑蓝牙配对广播（请确认电脑蓝牙已开且靠近手机，或让手机连上与电脑相同的 Wi-Fi）")
         }
         val session = connectAndDiscover(ctx, dev)
         try {
             val data = (pairReqJson.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)
-            session.writeChunked(PAIR_SERVICE_UUID, PAIR_REQ_CHAR_UUID, data)
+            session.writeChunked(pairUuid, PAIR_REQ_CHAR_UUID, data)
             // Wait up to 45s for the user to inspect and confirm the device popup on PC
             repeat(150) {
                 delay(300)
-                val resp = session.readCharacteristic(PAIR_SERVICE_UUID, PAIR_RESP_CHAR_UUID)
+                val resp = session.readCharacteristic(pairUuid, PAIR_RESP_CHAR_UUID)
                 if (resp.isNotBlank() && resp.startsWith("{")) {
                     return resp
                 }
