@@ -51,7 +51,7 @@ class PcLinkKeeper(private val ctx: Context) {
             // Re-write the CCCD periodically: if the PC service restarted, its subscription table is empty
             // but the Android link still looks alive. A failed write => rebuild the link (see onDescriptorWrite).
             val g = gatt
-            if (g != null && subscribed) subscribe(g)
+            try { if (g != null && subscribed) subscribe(g) } catch (_: Exception) {}
             main.postDelayed(this, 30_000)
         }
     }
@@ -72,7 +72,21 @@ class PcLinkKeeper(private val ctx: Context) {
         scope.cancel()
     }
 
+    private fun hasBlePerms(): Boolean =
+        androidx.core.app.ActivityCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_CONNECT) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED &&
+        androidx.core.app.ActivityCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_SCAN) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
     private suspend fun connectLoop() {
+        try { connectLoopInner() } catch (_: Exception) {
+            // Never let the optional fast path crash the service; scan/LAN paths remain as fallback.
+            if (!stopped) main.postDelayed({ if (!stopped) scope.launch { connectLoop() } }, 30_000)
+        }
+    }
+
+    private suspend fun connectLoopInner() {
+        if (!hasBlePerms()) { main.postDelayed({ if (!stopped) scope.launch { connectLoop() } }, 30_000); return }
         if (CryptoManager.loadPairedPc(ctx) == null) return
         val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -97,7 +111,7 @@ class PcLinkKeeper(private val ctx: Context) {
     private fun openGatt(dev: BluetoothDevice) {
         if (stopped) return
         try { gatt?.close() } catch (_: Exception) {}
-        gatt = dev.connectGatt(ctx, true, cb, BluetoothDevice.TRANSPORT_LE)
+        gatt = try { dev.connectGatt(ctx, true, cb, BluetoothDevice.TRANSPORT_LE) } catch (_: Exception) { null }
     }
 
     private fun retryLater(forgetAddr: Boolean) {
