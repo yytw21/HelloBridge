@@ -151,3 +151,5 @@ To completely remove HelloBridge from Windows, run PowerShell as Administrator:
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+Third-party open-source components and their licenses are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) (regenerate with `licenses/generate.ps1`).
