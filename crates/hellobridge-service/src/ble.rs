@@ -24,6 +24,10 @@ const RESPONSE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_00000
 const CONTROL_SERVICE_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000020);
 /// 7e110b01-8890-4a1c-9c3a-000000000021 (Write: LockRequest JSON + '\n')
 const CONTROL_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000021);
+/// ...22 (Notify: instant "unlock wake" push to an already-connected phone)
+const WAKE_NOTIFY_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000022);
+/// ...23 (Read: current UnlockChallenge JSON, same payload as the Unlock service)
+const WAKE_CHALLENGE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a_000000000023);
 
 /// Coordinates Unlock GATT Server and Control (Remote Lock) GATT Server so AT MOST ONE
 /// GattServiceProvider advertises at any time, preventing Windows/MediaTek BLE slot collisions.
@@ -37,6 +41,8 @@ pub struct BleGattUnlockServer {
 
     control_provider: Option<GattServiceProvider>,
     _control_char: Option<GattLocalCharacteristic>,
+    wake_notify_char: Option<GattLocalCharacteristic>,
+    _wake_challenge_char: Option<GattLocalCharacteristic>,
     control_rx_buf: Arc<Mutex<Vec<u8>>>,
     control_advertising: bool,
 
@@ -54,6 +60,8 @@ impl BleGattUnlockServer {
             unlock_advertising: false,
             control_provider: None,
             _control_char: None,
+            wake_notify_char: None,
+            _wake_challenge_char: None,
             control_rx_buf: Arc::new(Mutex::new(Vec::new())),
             control_advertising: false,
             response_tx,
@@ -61,6 +69,11 @@ impl BleGattUnlockServer {
         // Start Control (Remote Lock) advertising immediately on service boot
         if let Err(e) = s.resume_control_advertising() {
             warn!("Initial BLE Control Server start failed (LAN still active): {e:?}");
+        }
+        // Pre-create the Unlock GATT provider at service start (not advertising yet) so the first
+        // unlock after boot does not pay the lazy-init cost.
+        if let Err(e) = s.ensure_unlock_initialized() {
+            warn!("Initial BLE Unlock Server pre-init failed (will retry on first challenge): {e:?}");
         }
         s
     }
@@ -235,6 +248,47 @@ impl BleGattUnlockServer {
             Ok(())
         }))?;
 
+        // Persistent-connection fast path: phone subscribes to Notify, we push on each new challenge,
+        // phone then reads the challenge from the Read characteristic over the same link.
+        let notify_params = GattLocalCharacteristicParameters::new()?;
+        notify_params.SetCharacteristicProperties(GattCharacteristicProperties::Notify)?;
+        let notify_char = service
+            .CreateCharacteristicAsync(WAKE_NOTIFY_CHAR_UUID, &notify_params)?
+            .get()?
+            .Characteristic()?;
+        let read_params = GattLocalCharacteristicParameters::new()?;
+        read_params.SetCharacteristicProperties(GattCharacteristicProperties::Read)?;
+        read_params.SetReadProtectionLevel(GattProtectionLevel::Plain)?;
+        let wake_read_char = service
+            .CreateCharacteristicAsync(WAKE_CHALLENGE_CHAR_UUID, &read_params)?
+            .get()?
+            .Characteristic()?;
+        let challenge_store = self.challenge_payload.clone();
+        wake_read_char.ReadRequested(&TypedEventHandler::<
+            GattLocalCharacteristic,
+            GattReadRequestedEventArgs,
+        >::new(move |_sender, args| {
+            if let Some(args) = args {
+                let deferral = args.GetDeferral()?;
+                if let Ok(req) = args.GetRequestAsync()?.get() {
+                    let offset = req.Offset()? as usize;
+                    info!("BLE GATT Control/WakeChallenge ReadRequested (offset={offset})");
+                    let data = challenge_store.lock().map(|g| g.clone()).unwrap_or_default();
+                    let slice = if offset < data.len() { &data[offset..] } else { &[] };
+                    let writer = DataWriter::new()?;
+                    if !slice.is_empty() {
+                        writer.WriteBytes(slice)?;
+                    }
+                    let buf = writer.DetachBuffer()?;
+                    let _ = req.RespondWithValue(&buf);
+                }
+                let _ = deferral.Complete();
+            }
+            Ok(())
+        }))?;
+        self.wake_notify_char = Some(notify_char);
+        self._wake_challenge_char = Some(wake_read_char);
+
         self.control_provider = Some(provider);
         self._control_char = Some(control_char);
         info!("Windows BLE GATT Control Server (Remote Lock) initialized");
@@ -270,6 +324,22 @@ impl BleGattUnlockServer {
     }
 
     pub fn start_challenge(&mut self, challenge_json: Vec<u8>) -> Result<()> {
+        if let Ok(mut guard) = self.challenge_payload.lock() {
+            *guard = challenge_json.clone();
+        }
+        // Fast path: push to any phone already connected & subscribed on the Control service.
+        if let Some(nc) = &self.wake_notify_char {
+            match (|| -> Result<usize> {
+                let w = DataWriter::new()?;
+                w.WriteBytes(b"W")?;
+                let res = nc.NotifyValueAsync(&w.DetachBuffer()?)?.get()?;
+                Ok(res.Size()? as usize)
+            })() {
+                Ok(n) => info!("BLE wake notify pushed to {n} subscribed client(s)"),
+                Err(e) => warn!("BLE wake notify failed: {e:?}"),
+            }
+        }
+
         // Pause Control advertising FIRST so only ONE GATT service advertises at a time!
         self.pause_control_advertising();
 

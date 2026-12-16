@@ -25,6 +25,7 @@ class BleWakeReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != WakeCoordinator.ACTION_BLE_WAKE) return
+        if (intent.getIntExtra(BluetoothLeScanner.EXTRA_CALLBACK_TYPE, -1) == 4) return // MATCH_LOST
         val results = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableArrayListExtra(
                 BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT,

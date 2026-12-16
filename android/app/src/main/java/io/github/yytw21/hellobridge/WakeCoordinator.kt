@@ -68,9 +68,13 @@ object WakeCoordinator {
             .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
             .build()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
-            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            // LOW_LATENCY + FIRST_MATCH: popup ~0.5s after advertising starts (LOW_POWER could take up to ~5s).
+            // NOTE: on HyperOS/Android 17 the BT stack suspends ALL app scans after the screen has been off
+            // for a while (measured), so this does not help once suspended.
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH or ScanSettings.CALLBACK_TYPE_MATCH_LOST)
             .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT)
             .setReportDelay(0)
             .build()
 

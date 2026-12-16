@@ -39,6 +39,7 @@ class BridgeForegroundService : Service() {
     private var udpSocket: DatagramSocket? = null
     private var presenceCallback: AdvertiseCallback? = null
     private var unlockScanCallback: ScanCallback? = null
+    private var pcLink: PcLinkKeeper? = null
     private val bleConnecting = AtomicBoolean(false)
     @Volatile private var lastBlePollMs: Long = 0L
 
@@ -52,6 +53,7 @@ class BridgeForegroundService : Service() {
         startInProcessUnlockScan()
         syncPresenceAdvertising()
         startUdpListener()
+        pcLink = PcLinkKeeper(applicationContext).also { it.start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +64,7 @@ class BridgeForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        pcLink?.stop()
         stopInProcessUnlockScan()
         stopPresenceAdvertising()
         udpSocket?.close()
@@ -86,14 +89,19 @@ class BridgeForegroundService : Service() {
             .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
             .build()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
-            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            // LOW_LATENCY + FIRST_MATCH: popup ~0.5s after advertising starts (LOW_POWER could take up to ~5s).
+            // NOTE: on HyperOS/Android 17 the BT stack suspends ALL app scans after the screen has been off
+            // for a while (measured), so this does not help once suspended.
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH or ScanSettings.CALLBACK_TYPE_MATCH_LOST)
             .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT)
             .setReportDelay(0)
             .build()
 
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                if (callbackType == ScanSettings.CALLBACK_TYPE_MATCH_LOST) return
                 val dev = result?.device ?: return
                 val now = System.currentTimeMillis()
                 if (UnlockActivity.isShowing.get()) return
