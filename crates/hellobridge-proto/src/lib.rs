@@ -161,6 +161,9 @@ pub enum PipeRequest {
         session_id: String,
     },
     GetProximityStatus,
+    SetPairingBlePause {
+        paused: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

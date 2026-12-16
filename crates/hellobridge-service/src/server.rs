@@ -737,6 +737,27 @@ async fn handle_pipe_request(
                 password: None,
             }
         }
+        PipeRequest::SetPairingBlePause { paused } => {
+            {
+                let mut guard = state.lock().await;
+                guard.ble.set_pairing_paused(paused);
+            }
+            if paused {
+                let st_auto = state.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(125)).await;
+                    let mut g = st_auto.lock().await;
+                    g.ble.set_pairing_paused(false);
+                });
+            }
+            PipeResponse {
+                status: "ok".into(),
+                message: format!("pairing_paused={paused}"),
+                domain: None,
+                username: None,
+                password: None,
+            }
+        }
     }
 }
 

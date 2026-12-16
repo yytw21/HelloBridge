@@ -74,6 +74,20 @@ fn save_cfg(cfg: &ConfigFile) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn notify_service_pairing_pause(paused: bool) {
+    if let Ok(client) = ClientOptions::new().open(PIPE_NAME) {
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut lines = BufReader::new(reader).lines();
+        let req = PipeRequest::SetPairingBlePause { paused };
+        if let Ok(mut b) = serde_json::to_vec(&req) {
+            b.push(b'\n');
+            if writer.write_all(&b).await.is_ok() {
+                let _ = lines.next_line().await;
+            }
+        }
+    }
+}
+
 fn detect_local_ips() -> Vec<String> {
     let mut ips = Vec::new();
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
@@ -299,6 +313,11 @@ impl HelloBridgeApp {
                     return;
                 }
             };
+
+            // Pause HelloBridgeService's background BLE Control advertisement so our Pairing
+            // BLE GATT service has exclusive use of the Windows Bluetooth adapter's 31-byte adv slot!
+            notify_service_pairing_pause(true).await;
+            tokio::time::sleep(Duration::from_millis(120)).await;
 
             let (ble_req_tx, mut ble_req_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let ble_server = match ble_pair::BleGattPairServer::start(ble_req_tx) {
@@ -601,6 +620,8 @@ impl HelloBridgeApp {
                     }
                 }
             }
+            drop(ble_server);
+            notify_service_pairing_pause(false).await;
             k_unlock.zeroize();
             expected_password.zeroize();
         });

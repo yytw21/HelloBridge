@@ -137,7 +137,14 @@ object BleGattClient {
     }
 
     suspend fun pairOverBle(ctx: Context, pairReqJson: String, pcBleAddr: String?): String {
-        val dev = scanForServiceDevice(ctx, PAIR_SERVICE_UUID, fallbackMac = pcBleAddr, timeoutMs = 5000)
+        // Note: Do NOT pass public hardware BD_ADDR as fallbackMac here because Windows BLE
+        // advertises using a Resolvable Private Random MAC (RPA); connecting to the public
+        // MAC over TRANSPORT_LE hangs 12000ms. Instead scan exclusively for PAIR_SERVICE_UUID.
+        val dev = try {
+            scanForServiceDevice(ctx, PAIR_SERVICE_UUID, fallbackMac = null, timeoutMs = 10000)
+        } catch (_: Exception) {
+            throw RuntimeException("未搜到电脑蓝牙配对广播（请确认电脑蓝牙已开且靠近手机，或让手机连上与电脑相同的 Wi-Fi）")
+        }
         val session = connectAndDiscover(ctx, dev)
         try {
             val data = (pairReqJson.trimEnd('\n') + "\n").toByteArray(Charsets.UTF_8)

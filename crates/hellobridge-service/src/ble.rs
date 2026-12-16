@@ -45,6 +45,7 @@ pub struct BleGattUnlockServer {
     _wake_challenge_char: Option<GattLocalCharacteristic>,
     control_rx_buf: Arc<Mutex<Vec<u8>>>,
     control_advertising: bool,
+    pairing_paused: bool,
 
     response_tx: UnboundedSender<String>,
 }
@@ -64,6 +65,7 @@ impl BleGattUnlockServer {
             _wake_challenge_char: None,
             control_rx_buf: Arc::new(Mutex::new(Vec::new())),
             control_advertising: false,
+            pairing_paused: false,
             response_tx,
         };
         // Start Control (Remote Lock) advertising immediately on service boot
@@ -305,8 +307,17 @@ impl BleGattUnlockServer {
         }
     }
 
+    pub fn set_pairing_paused(&mut self, paused: bool) {
+        self.pairing_paused = paused;
+        if paused {
+            self.pause_control_advertising();
+        } else {
+            let _ = self.resume_control_advertising();
+        }
+    }
+
     pub fn resume_control_advertising(&mut self) -> Result<()> {
-        if self.unlock_advertising {
+        if self.unlock_advertising || self.pairing_paused {
             return Ok(());
         }
         self.ensure_control_initialized()?;
