@@ -16,6 +16,8 @@ Unlock your Windows 10/11 PC right at the **boot screen or lock screen** using y
 
 ---
 
+> **v0.1.1 – faster & screen-off-proof wake-up**: the phone now keeps one persistent BLE link to the PC and the PC pushes a GATT notification on every unlock request, so the popup appears in ~0.2–0.6 s even when the phone screen has been off for minutes (Android/HyperOS suspend BLE *scans* when the screen is off, but not an established link). The Unlock GATT service is also pre-created at service start, which removes the 6–22 s delay of the first unlock after boot. Scan/LAN paths remain as fallback. Requires updating **both** the Windows service and the Android app.
+
 ## Architecture
 
 ```mermaid
