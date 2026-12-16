@@ -1,7 +1,7 @@
 ; HelloBridge Windows x64 Installer Script (Inno Setup 6)
 
 #define MyAppName "HelloBridge"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #define MyAppPublisher "yytw21"
 #define MyAppURL "https://github.com/yytw21/HelloBridge"
 #define MyAppExeName "hellobridge-gui.exe"

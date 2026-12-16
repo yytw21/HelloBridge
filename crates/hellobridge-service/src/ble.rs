@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use hellobridge_proto::derive_pc_ble_uuid_u128;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -32,6 +33,7 @@ const WAKE_CHALLENGE_CHAR_UUID: GUID = GUID::from_u128(0x7e110b01_8890_4a1c_9c3a
 /// Coordinates Unlock GATT Server and Control (Remote Lock) GATT Server so AT MOST ONE
 /// GattServiceProvider advertises at any time, preventing Windows/MediaTek BLE slot collisions.
 pub struct BleGattUnlockServer {
+    pc_name: String,
     unlock_provider: Option<GattServiceProvider>,
     _challenge_char: Option<GattLocalCharacteristic>,
     _response_char: Option<GattLocalCharacteristic>,
@@ -51,8 +53,9 @@ pub struct BleGattUnlockServer {
 }
 
 impl BleGattUnlockServer {
-    pub fn new(response_tx: UnboundedSender<String>) -> Self {
+    pub fn new(response_tx: UnboundedSender<String>, pc_name: String) -> Self {
         let mut s = Self {
+            pc_name,
             unlock_provider: None,
             _challenge_char: None,
             _response_char: None,
@@ -85,7 +88,8 @@ impl BleGattUnlockServer {
             return Ok(());
         }
 
-        let create_res = GattServiceProvider::CreateAsync(SERVICE_UUID)?.get()?;
+        let unlock_uuid = GUID::from_u128(derive_pc_ble_uuid_u128(&self.pc_name, "unlock"));
+        let create_res = GattServiceProvider::CreateAsync(unlock_uuid)?.get()?;
         let provider = create_res.ServiceProvider()?;
         let service = provider.Service()?;
 
@@ -194,7 +198,8 @@ impl BleGattUnlockServer {
             return Ok(());
         }
 
-        let create_res = GattServiceProvider::CreateAsync(CONTROL_SERVICE_UUID)?.get()?;
+        let control_uuid = GUID::from_u128(derive_pc_ble_uuid_u128(&self.pc_name, "control"));
+        let create_res = GattServiceProvider::CreateAsync(control_uuid)?.get()?;
         let provider = create_res.ServiceProvider()?;
         let service = provider.Service()?;
 

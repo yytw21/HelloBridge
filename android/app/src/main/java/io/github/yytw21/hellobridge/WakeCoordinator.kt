@@ -64,8 +64,9 @@ object WakeCoordinator {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
+        val unlockUuid = BleGattClient.unlockServiceUuid(ctx) ?: return false
         val filter = ScanFilter.Builder()
-            .setServiceUuid(ParcelUuid(BleGattClient.UNLOCK_SERVICE_UUID))
+            .setServiceUuid(ParcelUuid(unlockUuid))
             .build()
         val settings = ScanSettings.Builder()
             // LOW_LATENCY + FIRST_MATCH: popup ~0.5s after advertising starts (LOW_POWER could take up to ~5s).

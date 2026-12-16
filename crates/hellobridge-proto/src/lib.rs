@@ -356,6 +356,24 @@ pub fn compute_presence_tag(pair_key: &[u8; 32]) -> [u8; 8] {
     out
 }
 
+/// Derives a deterministic, unique 128-bit BLE Service UUID per PC (`pc_name`) and `role`
+/// ("unlock" | "control" | "pair"), preventing nearby HelloBridge PCs in the same room/dorm
+/// from discovering or interfering with each other over Bluetooth LE.
+pub fn derive_pc_ble_uuid_u128(pc_name: &str, role: &str) -> u128 {
+    let mut h = Sha256::new();
+    h.update(b"HelloBridge-BLE-UUID-v2|");
+    h.update(role.as_bytes());
+    h.update(b"|");
+    h.update(pc_name.trim().to_ascii_uppercase().as_bytes());
+    let digest = h.finalize();
+    let mut b = [0u8; 16];
+    b[0..4].copy_from_slice(&[0x7e, 0x11, 0x0b, 0x02]);
+    b[4..16].copy_from_slice(&digest[0..12]);
+    b[6] = (b[6] & 0x0f) | 0x40; // RFC 4122 version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+    u128::from_be_bytes(b)
+}
+
 pub fn verify_lock_mac(
     pair_key: &[u8; 32],
     device_id: &str,
@@ -432,5 +450,22 @@ mod tests {
         let dec = decrypt_credential(&recovered_k, &enc).unwrap();
         assert_eq!(dec.username, "WY137");
         assert_eq!(dec.password, "super-secret-password");
+    }
+}
+
+#[cfg(test)]
+mod ble_uuid_tests {
+    use super::derive_pc_ble_uuid_u128;
+
+    /// Same vectors are checked on Android (BleGattClient.deriveServiceUuid); keep them in sync.
+    #[test]
+    fn per_pc_uuid_vectors() {
+        let u = derive_pc_ble_uuid_u128(" desktop-abc123 ", "unlock");
+        assert_eq!(u, derive_pc_ble_uuid_u128("DESKTOP-ABC123", "unlock"));
+        assert_ne!(u, derive_pc_ble_uuid_u128("DESKTOP-ABC124", "unlock"));
+        assert_ne!(u, derive_pc_ble_uuid_u128("DESKTOP-ABC123", "control"));
+        println!("unlock={:032x}", u);
+        println!("control={:032x}", derive_pc_ble_uuid_u128("DESKTOP-ABC123", "control"));
+        println!("pair={:032x}", derive_pc_ble_uuid_u128("DESKTOP-ABC123", "pair"));
     }
 }
